@@ -35,6 +35,21 @@ export const ASSISTANT = process.env.ASSISTANT_NAME ?? "the assistant";
 export const BRAND = process.env.BRAIN_NAME ?? "nbrain";
 
 /**
+ * Whether the profile layer runs (BRAIN_PROFILE, on unless set): the brief, corrections, the curator's nightly pass,
+ * now.md and the Sunday message. Off, the brain is records only (ingest, search, fetch, sessions, changes, sql, person,
+ * library, saves, notes, private marks) and the assistant keeps its own memory at ASSISTANT_MEMORY; the profile files
+ * stay in the context repo, unread and unwritten, for switching back.
+ */
+export const PROFILE_ON = (() => {
+  const value = process.env.BRAIN_PROFILE ?? "on";
+  if (value !== "on" && value !== "off") throw new Error(`BRAIN_PROFILE must be on or off, not ${value}`);
+  return value === "on";
+})();
+/** The assistant's own memory file that agents read at the start of a task when the profile layer is off. */
+export const ASSISTANT_MEMORY = process.env.ASSISTANT_MEMORY ?? "";
+if (!PROFILE_ON && !ASSISTANT_MEMORY) throw new Error("BRAIN_PROFILE=off needs ASSISTANT_MEMORY, the assistant's own memory file");
+
+/**
  * memory-mcp's Postgres pool sizes, and each login role's CONNECTION LIMIT (`nbrain init`, checked by `nbrain
  * doctor`): the pool plus headroom for the standby copy that overlaps the live one during a restart. A limit below the
  * pool makes calls fail with "too many connections for role" once enough run at once.

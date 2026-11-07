@@ -97,6 +97,7 @@ All in `$BRAIN_HOME/env`; [`env.example`](../env.example) has each one with a co
 | `BETTERLEAKS_BIN` | `betterleaks` | Pinned v1.10.0 executable; required for transcript and omp/chat redaction |
 | `NOW_ROOTS`, `NOW_DESKS` | | Where now finds repos and desks |
 | `BRAIN_NOTIFY` | | The command that sends the Sunday message |
+| `BRAIN_PROFILE`, `ASSISTANT_MEMORY` | `on`, | `off` runs the brain as records only: no brief or correct tool, curator, now.md or Sunday message; agents are told to read `ASSISTANT_MEMORY`, the assistant's own memory file (required when off) |
 | `YTDLP_BIN`, `XURL_BIN` | `yt-dlp`, `xurl` | Reader binaries |
 | `PAGE_READER` | | The rendering page reader |
 | `EVAL_QUESTIONS` | `$BRAIN_HOME/eval/memory-v2.json` | The weekly eval's question file |

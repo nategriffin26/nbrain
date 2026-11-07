@@ -1,6 +1,7 @@
 // The brain's one ingest process. Connectors read their sources into brain.events (Gmail, iMessage and Calendar through
 // Executor, X bookmarks through xurl; only those named in CONNECTORS run); memory_events indexes events into
-// memory.items/chunks; records, library cards, the curator, now.md and the Sunday message follow. Each loop runs on its
+// memory.items/chunks; records and library cards follow, and while the profile layer is on (BRAIN_PROFILE) the curator,
+// now.md and the Sunday message. Each loop runs on its
 // own schedule and never overlaps itself; a failed run is logged and tried again at the next tick (connectors also record
 // the failure on their brain.cursors row).
 import { readFile } from "node:fs/promises";
@@ -20,7 +21,7 @@ import { writeNow } from "./now.js";
 import { indexSkills } from "./skills/indexer.js";
 import { slots } from "./time.js";
 import { weeklyTick } from "./weekly.js";
-import { SESSION_ARCHIVE } from "./config.js";
+import { PROFILE_ON, SESSION_ARCHIVE } from "./config.js";
 import { ingestSessions } from "./sessions/store.js";
 
 const MINUTE = 60_000;
@@ -53,15 +54,19 @@ LOOPS.push(
   // a library card for each new bookmark and save (one model call each), then a screenshot for each design reference
   { name: "library_triage", every: MINUTE, run: () => triageCards(pool, Date.now() + 4 * MINUTE) },
   { name: "library_capture", every: 5 * MINUTE, run: () => captureCards(pool, Date.now() + 4 * MINUTE) },
+  // the retrieval eval, early Sunday (or the first morning after a missed week)
+  { name: "eval", every: 10 * MINUTE, run: () => evalWeekly(pool) },
+  // skills and styles saved in the context repo (or edited by hand), searchable within a minute
+  { name: "memory_skills", every: MINUTE, run: () => indexSkills(pool) },
+);
+// The profile layer (PROFILE_ON): corrections and private marks into the profile, the curator's nightly pass, now.md and
+// the Sunday message, which reads the eval's score.
+if (PROFILE_ON) LOOPS.push(
   // corrections land within a minute: the next brief carries them
   { name: "curator_corrections", every: MINUTE, run: () => applyCorrections(pool) },
   { name: "curator_nightly", every: MINUTE, run: async () => { if (curatorDue()) await nightly(pool); } },
   { name: "now", every: MINUTE, run: async () => { if (nowDue()) await writeNow(pool); } },
-  // the retrieval eval, early Sunday (or the first morning after a missed week), before the Sunday message reads its score
-  { name: "eval", every: 10 * MINUTE, run: () => evalWeekly(pool) },
   { name: "weekly", every: 10 * MINUTE, run: () => weeklyTick(pool) },
-  // skills and styles saved in the context repo (or edited by hand), searchable within a minute
-  { name: "memory_skills", every: MINUTE, run: () => indexSkills(pool) },
 );
 
 const timers: NodeJS.Timeout[] = [];

@@ -7,7 +7,7 @@
 //   save, remember, correct, private   writes: keep a thing, leave a note, fix what is wrong, keep something out
 //   skill_get, skill_save       how a kind of work is done and how things look
 import * as z from "zod";
-import { OWNER, ZONE } from "../config.js";
+import { OWNER, PROFILE_ON, ZONE } from "../config.js";
 
 const O = OWNER.name;
 const OS = `${O}'s`;
@@ -61,7 +61,7 @@ export const MCP_TOOLS = {
   },
   fetch: {
     description:
-      `Open one thing by id: a search result (or <id>#<chunk>); a full session (session:<id>) or its exact matching entry (session:<id>#<entry>); a library card (card:…); ${OS} profile (profile); or now. Sessions render prompts and answers in full, tool calls on one line and tool results' first line, in 8 KB pages. A selected tool-result entry expands to its indexed 2 KB so its match can be read. Session text is redacted and scoped; private sessions cannot be opened.`,
+      `Open one thing by id: a search result (or <id>#<chunk>); a full session (session:<id>) or its exact matching entry (session:<id>#<entry>); ${PROFILE_ON ? `a library card (card:…); ${OS} profile (profile); or now` : "or a library card (card:…)"}. Sessions render prompts and answers in full, tool calls on one line and tool results' first line, in 8 KB pages. A selected tool-result entry expands to its indexed 2 KB so its match can be read. Session text is redacted and scoped; private sessions cannot be opened.`,
     input: z.object({ id: z.string(), page: z.number().optional(), private: z.boolean().optional().describe(`Open something ${O} marked private; only when ${OWNER.they} asks about it`) }),
   },
   changes: {
@@ -124,7 +124,7 @@ export const MCP_TOOLS = {
   },
   remember: {
     description:
-      `Leave a note in ${OS} brain, signed with your agent's name: something ${O} said about how ${OWNER.they} works or what ${OWNER.they} wants, or a fact about ${OWNER.their} life that came up. Quote ${OWNER.them} where you can. Searchable at once (source note); each night the curator moves what ${O} said into ${OWNER.their} profile. When something the brain told you is wrong, use correct instead.`,
+      `Leave a note in ${OS} brain, signed with your agent's name: something ${O} said about how ${OWNER.they} works or what ${OWNER.they} wants, or a fact about ${OWNER.their} life that came up. Quote ${OWNER.them} where you can. Searchable at once (source note)${PROFILE_ON ? `; each night the curator moves what ${O} said into ${OWNER.their} profile. When something the brain told you is wrong, use correct instead.` : "."}`,
     input: z.object({
       text: z.string().min(3).max(1000).describe(`One self-contained statement with absolute dates; quote ${O} where you can`),
       about: z.string().max(100).optional().describe("A person, project or topic"),
