@@ -57,3 +57,23 @@ it.runIf(!!process.env.TEST_DATABASE_URL)("bug: with BRAIN_NOTIFY unset the Sund
     await pool.end();
   }
 }, 60_000);
+
+it.runIf(!!process.env.TEST_DATABASE_URL)("bug: records only, the Sunday message had no way to leave out Profile changes; it keeps Library and Checkup", async () => {
+  const { pool } = await freshDatabase("weekly_records");
+  vi.stubEnv("BRAIN_PROFILE", "off");
+  vi.stubEnv("ASSISTANT_MEMORY", "/tmp/nbrain-fixes/home-weekly/MEMORY.md");
+  vi.resetModules();
+  try {
+    // dynamic: PROFILE_ON is read when config.js loads, so the module must load again under the stubbed env
+    const { weeklyMessage } = await import("./weekly.js");
+    const message = await weeklyMessage(pool, new Date("2026-10-25T15:00:00Z"));
+    expect(message).toContain("Library\n0 cards added this week.");
+    expect(message).toContain("Checkup\n");
+    expect(message).not.toContain("Profile changes");
+    expect(message).not.toContain("None this week");
+  } finally {
+    vi.unstubAllEnvs();
+    vi.resetModules();
+    await pool.end();
+  }
+}, 60_000);

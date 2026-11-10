@@ -35,10 +35,10 @@ export const ASSISTANT = process.env.ASSISTANT_NAME ?? "the assistant";
 export const BRAND = process.env.BRAIN_NAME ?? "nbrain";
 
 /**
- * Whether the profile layer runs (BRAIN_PROFILE, on unless set): the brief, corrections, the curator's nightly pass,
- * now.md and the Sunday message. Off, the brain is records only (ingest, search, fetch, sessions, changes, sql, person,
- * library, saves, notes, private marks) and the assistant keeps its own memory at ASSISTANT_MEMORY; the profile files
- * stay in the context repo, unread and unwritten, for switching back.
+ * Whether the profile layer runs (BRAIN_PROFILE, on unless set): the brief, corrections, the curator's nightly pass and
+ * now.md. Off, the brain is records only (ingest, search, fetch, sessions, changes, sql, person, library, saves, notes,
+ * private marks) and the assistant keeps its own memory at ASSISTANT_MEMORY; the profile files stay in the context repo,
+ * unread and unwritten, for switching back. The Sunday message runs either way, without its Profile changes part.
  */
 export const PROFILE_ON = (() => {
   const value = process.env.BRAIN_PROFILE ?? "on";

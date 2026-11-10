@@ -142,9 +142,9 @@ Within the budget, room goes first to the pointers and Always lines; past it, th
 
 ## The Sunday message
 
-Once a week, at the first tick from 09:00 on Sunday, ingest sends a message through `BRAIN_NOTIFY`, a command that gets the text on stdin (a mail command, a push service's CLI, or the assistant's own channel, which is asked to pass it on word for word). Without `BRAIN_NOTIFY`, the message goes to ingest's log instead and the week counts as done. It has three parts:
+Once a week, at the first tick from 09:00 on Sunday, ingest sends a message through `BRAIN_NOTIFY`, a command that gets the text on stdin (a mail command, a push service's CLI, or the assistant's own channel, which is asked to pass it on word for word). Without `BRAIN_NOTIFY`, the message goes to ingest's log instead and the week counts as done. It has three parts; with the profile layer off (`BRAIN_PROFILE=off`) the first is left out and the digest lists this week's untried cards instead of those for projects in flight:
 
-- **Profile changes.** Each curator and correction commit of the week in plain words, with the id that takes it back.
+- **Profile changes** (profile layer only). Each curator and correction commit of the week in plain words, with the id that takes it back.
 - **Library.** The digest above.
 - **Checkup.** The recall eval's latest score beside the week before, connectors not read in the last day or whose last read failed, whether the search judge and the embeddings answered, and how many bookmarks and saves are still to card.
 

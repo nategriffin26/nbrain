@@ -1,9 +1,9 @@
-// The Sunday message (09:00 local, once a week): the week's profile changes, each with the id that takes it back, the
-// library digest, and a short checkup, sent to the owner through notify. Plain lines a phone shows whole.
+// The Sunday message (09:00 local, once a week): the week's profile changes (profile layer only), each with the id that
+// takes it back, the library digest, and a short checkup, sent to the owner through notify. Plain lines a phone shows whole.
 import { readdir, readFile } from "node:fs/promises";
 import pg, { type Pool } from "pg";
 import * as z from "zod";
-import { ASSISTANT, BRAIN_HOME, OWNER, ZONE } from "./config.js";
+import { ASSISTANT, BRAIN_HOME, OWNER, PROFILE_ON, ZONE } from "./config.js";
 import { git } from "./context/git.js";
 import { NOT_PRIVATE } from "./curator.js";
 import { cursorOk, readCursor } from "./events/store.js";
@@ -78,7 +78,7 @@ export async function modelsLine(): Promise<string> {
 
 /** The week's message, as the owner reads it. */
 export async function weeklyMessage(pool: Pool, now = new Date()): Promise<string> {
-  const changes = await profileChanges(new Date(now.getTime() - 7 * DAY));
+  const changes = PROFILE_ON ? await profileChanges(new Date(now.getTime() - 7 * DAY)) : [];
   const connectors = (process.env.CONNECTORS ?? "").split(",").map(name => name.trim()).filter(Boolean);
   const { rows: cursors } = await pool.query<{ source: string; last_ok_at: Date | null; last_error: string | null }>(
     "SELECT source, last_ok_at, last_error FROM brain.cursors WHERE source = ANY($1)", [connectors]);
@@ -94,7 +94,7 @@ export async function weeklyMessage(pool: Pool, now = new Date()): Promise<strin
   const [score, models] = await Promise.all([recallLine(), modelsLine()]);
   return [
     `Your brain this week, ${shortDay(now.getTime())}`,
-    ["Profile changes", ...(changes.length ? [...changes, `To take one back, tell ${ASSISTANT} "undo <id>".`] : ["None this week."])].join("\n"),
+    ...(PROFILE_ON ? [["Profile changes", ...(changes.length ? [...changes, `To take one back, tell ${ASSISTANT} "undo <id>".`] : ["None this week."])].join("\n")] : []),
     ["Library", (await libraryDigest(pool, now)).trim()].join("\n"),
     ["Checkup",
       ...(score ? [score] : []),

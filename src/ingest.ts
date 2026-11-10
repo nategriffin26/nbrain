@@ -59,15 +59,15 @@ LOOPS.push(
   // skills and styles saved in the context repo (or edited by hand), searchable within a minute
   { name: "memory_skills", every: MINUTE, run: () => indexSkills(pool) },
 );
-// The profile layer (PROFILE_ON): corrections and private marks into the profile, the curator's nightly pass, now.md and
-// the Sunday message, which reads the eval's score.
+// The profile layer (PROFILE_ON): corrections and private marks into the profile, the curator's nightly pass and now.md.
 if (PROFILE_ON) LOOPS.push(
   // corrections land within a minute: the next brief carries them
   { name: "curator_corrections", every: MINUTE, run: () => applyCorrections(pool) },
   { name: "curator_nightly", every: MINUTE, run: async () => { if (curatorDue()) await nightly(pool); } },
   { name: "now", every: MINUTE, run: async () => { if (nowDue()) await writeNow(pool); } },
-  { name: "weekly", every: 10 * MINUTE, run: () => weeklyTick(pool) },
 );
+// The Sunday message runs in both modes; records only, it leaves out the profile changes.
+LOOPS.push({ name: "weekly", every: 10 * MINUTE, run: () => weeklyTick(pool) });
 
 const timers: NodeJS.Timeout[] = [];
 let stopping = false;
