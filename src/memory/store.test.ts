@@ -1,4 +1,7 @@
-import { afterEach, expect, it } from "vitest";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, expect, it, vi } from "vitest";
 import { type Call, embedding, fakeModels, never, notPulled, refused, restoreFetch } from "../testai.js";
 import { embed } from "./store.js";
 
@@ -61,4 +64,35 @@ it("Ollama down or without the model rejects saying which", async () => {
   await expect(embed(["x"])).rejects.toMatchObject({ cause: { code: "ECONNREFUSED" } });
   fakeModels(() => notPulled);
   await expect(embed(["x"])).rejects.toThrow(/Ollama embed: 404 .*try pulling it first/);
+});
+
+it("an instance with EMBED_URL embeds through /v1/embeddings: model, 1024 dimensions and the key sent, vectors put back in index order", async () => {
+  process.env.EMBED_URL = "https://embeddings.example/api"; process.env.EMBED_MODEL = "test/embed-8b"; process.env.EMBED_API_KEY = "test-key";
+  vi.resetModules();
+  try {
+    const sent: { url: string; auth: string | null; body: { model: string; input: string[]; dimensions: number } }[] = [];
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+      const body = JSON.parse(String(init.body));
+      sent.push({ url, auth: new Headers(init.headers).get("authorization"), body });
+      // answered out of order, as the OpenAI envelope allows
+      return Response.json({ data: body.input.map((text: string, index: number) => ({ index, embedding: along(Number(text.slice(0, 4))) })).reverse() });
+    });
+    const { embed: hostedEmbed } = await import("./store.js");
+    const vectors = await hostedEmbed(["0000 a", "0001 b", "0002 c"]);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toMatchObject({ url: "https://embeddings.example/api/v1/embeddings", auth: "Bearer test-key", body: { model: "test/embed-8b", dimensions: 1024 } });
+    for (const [at, vector] of vectors.entries()) expect(vector[at]).toBeCloseTo(1, 6);
+    // a key file is read on every call, so a key made after the process started is used without a restart
+    const dir = mkdtempSync(join(tmpdir(), "embed-key-"));
+    delete process.env.EMBED_API_KEY; process.env.EMBED_API_KEY_FILE = join(dir, "key");
+    writeFileSync(process.env.EMBED_API_KEY_FILE, "first-key\n");
+    await hostedEmbed(["0000 a"]);
+    writeFileSync(process.env.EMBED_API_KEY_FILE, "second-key\n");
+    await hostedEmbed(["0000 a"]);
+    expect(sent.slice(1).map(call => call.auth)).toEqual(["Bearer first-key", "Bearer second-key"]);
+  } finally {
+    delete process.env.EMBED_API_KEY_FILE;
+    delete process.env.EMBED_URL; delete process.env.EMBED_MODEL; delete process.env.EMBED_API_KEY;
+    vi.resetModules();
+  }
 });

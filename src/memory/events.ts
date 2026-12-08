@@ -1,7 +1,7 @@
 // memory_events: indexes every connector event that carries something the owner's life touched (mail, texts, calendar,
 // bookmarks, chat turns) into memory.items/chunks within a minute of arrival, and again when a connector rewrites the row.
 import type { Pool } from "pg";
-import { OWNER } from "../config.js";
+import { OWNER, botSkipped } from "../config.js";
 import { researchId, savedId, whyContexts } from "../capture/id.js";
 import { cursorOk, readCursor, type NewEvent } from "../events/store.js";
 import { type ItemInput, writeItems } from "./store.js";
@@ -46,6 +46,7 @@ export function itemOfEvent(event: Pick<NewEvent, "kind" | "at" | "title" | "bod
     case "x.bookmark":
       return { ...base, id: `x:${event.external_id}`, source: "x", kind: "post", sender: text(data.author) && `@${data.author}` };
     case "chat.turn":
+      if (botSkipped(text(data.bot))) return undefined;
       return { ...base, id: `chat:${event.external_id}`, source: "chat", kind: "message", thread: text(data.threadId), thread_title: text(data.bot), sender: text(data.bot) };
     case "work.turn":
       return { ...base, id: `omp:${event.external_id}`, source: "omp", kind: "message", thread: text(data.session), thread_title: text(event.title) ?? text(data.project), sender: OWNER.name, from_me: true };

@@ -85,6 +85,7 @@ All in `$BRAIN_HOME/env`; [`env.example`](../env.example) has each one with a co
 | `PUBLIC_URL` | | HTTPS origin for remote clients and OAuth ([connect](connect.md#remote-access)) |
 | `OWNER_TAILSCALE_LOGIN` | | The Tailscale login allowed to approve OAuth grants |
 | `OLLAMA_URL` | `http://127.0.0.1:11434` | Embeddings |
+| `EMBED_URL`, `EMBED_MODEL`, `EMBED_API_KEY`, `EMBED_API_KEY_FILE` | | Embeddings from an OpenAI-compatible `/v1/embeddings` endpoint instead of Ollama (1024 dimensions requested; the key falls back to `LLM_API_KEY`). Set before the first item is indexed: a database holds the vectors of one model |
 | `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN` | | Workers AI, for the search judge |
 | `LLM_URLS` | `http://127.0.0.1:4000` | OpenAI-compatible endpoints, tried in order |
 | `LLM_API_KEY`, `LLM_API_KEY_FILE` | | The key, or a file holding it |
@@ -95,6 +96,7 @@ All in `$BRAIN_HOME/env`; [`env.example`](../env.example) has each one with a co
 | `CLAUDE_SESSIONS`, `CODEX_SESSIONS` | `~/.claude/projects`, `~/.codex/sessions` | Transcript source roots |
 | `OPENCODE_DATABASE`, `OPENCODE_STORAGE` | `~/.local/share/opencode/opencode.db`, `~/.local/share/opencode/storage` | Current database and source-only legacy sessions |
 | `BETTERLEAKS_BIN` | `betterleaks` | Pinned v1.10.0 executable; required for transcript and omp/chat redaction |
+| `SKIP_BOTS` | | Bot names whose Rakazo threads and chat turns this brain never records (comma list, case ignored, a trailing `*` matches a prefix). Already-recorded rows stay |
 | `NOW_ROOTS`, `NOW_DESKS` | | Where now finds repos and desks |
 | `BRAIN_NOTIFY` | | The command that sends the Sunday message |
 | `BRAIN_PROFILE`, `ASSISTANT_MEMORY` | `on`, | `off` runs the brain as records only: no brief or correct tool, curator or now.md; the Sunday message stays, without Profile changes; agents are told to read `ASSISTANT_MEMORY`, the assistant's own memory file (required when off) |

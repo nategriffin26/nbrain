@@ -5,6 +5,7 @@ import { basename, dirname, join, relative } from "node:path";
 import { createInterface } from "node:readline";
 import { DatabaseSync } from "node:sqlite";
 import type { Pool } from "pg";
+import { botSkipped } from "../config.js";
 import type { SessionHarness, SessionPartKind, SessionScope, SessionTranscript } from "./types.js";
 
 export interface SessionSourceError {
@@ -486,11 +487,12 @@ async function* discoverHarnessSources(options: SessionSourceOptions): AsyncGene
     const pool = options.drossPool;
     const detected = await pool.query<{ present: boolean }>("SELECT to_regclass('public.messages') IS NOT NULL AND to_regclass('public.threads') IS NOT NULL AS present");
     if (!detected.rows[0]?.present) return;
-    const ids = await pool.query<{ id: string }>("SELECT id FROM public.threads ORDER BY id");
+    const ids = await pool.query<{ id: string; bot: string | null }>(`SELECT t.id, b.name AS bot FROM public.threads t LEFT JOIN public.bots b ON b.id = t."botId" ORDER BY t.id`);
     // Hash on the server: unchanged histories never cross the connection.
     const revisionSql = `SELECT md5(row_to_json(t)::text || coalesce((SELECT string_agg(md5(row_to_json(m)::text), '' ORDER BY m.seq, m.id)
       FROM public.messages m WHERE m."threadId" = t.id), '')) AS fingerprint FROM public.threads t WHERE t.id = $1`;
-    for (const { id } of ids.rows) {
+    for (const { id, bot } of ids.rows) {
+      if (botSkipped(bot)) continue;
       let revision;
       try { revision = await pool.query<{ fingerprint: string }>(revisionSql, [id]); }
       catch {

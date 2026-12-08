@@ -57,6 +57,17 @@ if (!PROFILE_ON && !ASSISTANT_MEMORY) throw new Error("BRAIN_PROFILE=off needs A
 export const MEMORY_POOL = { memory_ro: 12, memory_writer: 1 } as const;
 export const connectionLimit = (role: keyof typeof MEMORY_POOL) => MEMORY_POOL[role] + 4;
 
+/**
+ * Bots whose conversations this brain never records (SKIP_BOTS, a comma list of bot names: case ignored, a trailing * matches
+ * a prefix). Their Rakazo threads never become sessions and their chat turns never become items, so another agent that
+ * reads this brain cannot search them. Unset, every bot is recorded.
+ */
+const SKIPPED_BOTS = (process.env.SKIP_BOTS ?? "").split(",").map(name => name.trim().toLowerCase()).filter(Boolean);
+export const botSkipped = (name: string | null | undefined): boolean => {
+  const lower = name?.toLowerCase();
+  return !!lower && SKIPPED_BOTS.some(rule => rule.endsWith("*") ? lower.startsWith(rule.slice(0, -1)) : lower === rule);
+};
+
 /** The zone's short name now ("CT", "GMT+1"), for "11:05 PM CT". */
 export const zoneLabel = (at = new Date()) => {
   const name = new Intl.DateTimeFormat("en-US", { timeZone: ZONE, timeZoneName: "short" }).formatToParts(at).find(part => part.type === "timeZoneName")?.value ?? ZONE;

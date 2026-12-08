@@ -9,7 +9,7 @@ import pg from "pg";
 import { BRAIN_HOME, CONTEXT, LOGS, OWNER, MEMORY_POOL, connectionLimit } from "./config.js";
 import { ensureRepo, commit } from "./context/git.js";
 import { prepareReader } from "./memory/records.js";
-import { EMBED_MODEL } from "./memory/store.js";
+import { EMBEDDER, EMBED_MODEL } from "./memory/store.js";
 import { modelsCheck } from "./weekly.js";
 
 const run = promisify(execFile);
@@ -77,7 +77,7 @@ export async function initCommand(args: string[]): Promise<void> {
     await pool.end();
   }
   await chmod(ENV_FILE, 0o600);
-  console.log(`next: ollama pull ${EMBED_MODEL}; bin/install-launchd.sh (macOS) and load the jobs; nbrain connect <client>; nbrain doctor`);
+  console.log(`next: ${process.env.EMBED_URL ? "" : `ollama pull ${EMBED_MODEL}; `}bin/install-launchd.sh (macOS) and load the jobs; nbrain connect <client>; nbrain doctor`);
 }
 
 type Check = [ok: boolean | undefined, what: string, detail?: string];
@@ -107,7 +107,7 @@ export async function doctorCommand(): Promise<void> {
     await pool.end();
   }
   const failed = await modelsCheck();
-  checks.push([!failed.embeddings, "embeddings", failed.embeddings ? `ollama: ${failed.embeddings}` : `ollama ${EMBED_MODEL}`]);
+  checks.push([!failed.embeddings, "embeddings", failed.embeddings ? `${EMBEDDER.toLowerCase()}: ${failed.embeddings}` : `${EMBEDDER.toLowerCase()} ${EMBED_MODEL}`]);
   checks.push([!failed.judge, "search judge", failed.judge ?? "workers ai @cf/cloudflare/clef"]);
   const llm = (process.env.LLM_URLS ?? "").split(",")[0]?.trim();
   if (llm) {

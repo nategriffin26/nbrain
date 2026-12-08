@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { discoverSessionSources, parseSession, toolScope } from "./sources.js";
 
 const raw = (...rows: unknown[]) => Buffer.from(rows.map(r => JSON.stringify(r)).join("\n") + "\n");
@@ -310,5 +310,32 @@ describe("discoverSessionSources", () => {
     expect(parsed.map(s => s.id)).toEqual(["oc:migrated", "oc:legacy"]);
     expect(parsed[1]!.parentId).toBe("oc:migrated");
     expect(parsed[1]!.parts).toMatchObject([{ entry: "message:part", kind: "brief", text: "Legacy worker brief" }]);
+  });
+});
+
+describe("SKIP_BOTS in the Rakazo thread source", () => {
+  /** A Rakazo database with four threads: Dross's, Kestrel's, a Kestrel test copy's and one with no bot (a group). */
+  const rakazo = (asked: string[]) => ({
+    async query(sql: string) {
+      asked.push(sql);
+      if (sql.includes("to_regclass")) return { rows: [{ present: true }] };
+      if (sql.includes("FROM public.threads t LEFT JOIN public.bots")) return { rows: [{ id: "t-dross", bot: "Dross" }, { id: "t-kestrel", bot: "Kestrel" }, { id: "t-copy", bot: "ZZ Kestrel Probe" }, { id: "t-group", bot: null }] };
+      return { rows: [{ fingerprint: "f" }] };
+    },
+  });
+  const discovered = async (pool: unknown) => {
+    const { discoverSessionSources } = await import("./sources.js");
+    const paths: string[] = [];
+    for await (const source of discoverSessionSources({ drossPool: pool as never })) paths.push(source.originalPath);
+    return paths;
+  };
+
+  it("bug: a skipped bot's thread was archived as a session anyone with life scope could search; the others still are, and with SKIP_BOTS unset all are", async () => {
+    expect(await discovered(rakazo([]))).toHaveLength(4);
+    vi.stubEnv("SKIP_BOTS", "Kestrel,ZZ Kestrel*");
+    vi.resetModules();
+    try {
+      expect(await discovered(rakazo([]))).toEqual(["rakazo:threads/t-dross", "rakazo:threads/t-group"]);
+    } finally { vi.unstubAllEnvs(); vi.resetModules(); }
   });
 });

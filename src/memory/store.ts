@@ -1,12 +1,18 @@
 // Writes raw things into memory: an item verbatim, its people, and its chunks with their local embeddings.
-// Embeddings come from Ollama's Qwen3-Embedding-0.6B at its full 1024 dimensions, on this machine.
+// Embeddings come from Ollama's Qwen3-Embedding-0.6B at its full 1024 dimensions, on this machine; an install that sets
+// EMBED_URL gets them from an OpenAI-compatible /v1/embeddings endpoint instead (EMBED_MODEL names the model; the key is EMBED_API_KEY,
+// or the file EMBED_API_KEY_FILE, or else LLM_API_KEY), asked for the same 1024 dimensions.
+import { readFileSync } from "node:fs";
 import type { Pool } from "pg";
 import * as z from "zod";
 import { OWNER } from "../config.js";
 import { chunkBody, cleanText, sha256 } from "./text.js";
 import { redactValue } from "../sessions/redact.js";
 
-export const EMBED_MODEL = "qwen3-embedding:0.6b";
+export const EMBED_MODEL = process.env.EMBED_MODEL ?? "qwen3-embedding:0.6b";
+const EMBED_URL = process.env.EMBED_URL;
+/** Who answers embedding calls, for the messages that name it. */
+export const EMBEDDER = EMBED_URL ? new URL(EMBED_URL).host : "Ollama";
 const EMBED_BATCH = 16;
 /** Two batches in flight keep Ollama's runner fed: on short texts that is 58 chunks/s against 24 one batch at a time. */
 const IN_FLIGHT = 2;
@@ -14,9 +20,28 @@ const IN_FLIGHT = 2;
 const EMBED_CHARS = 2000;
 const QUERY_INSTRUCTION = `Instruct: Given a question ${OWNER.name} asks about ${OWNER.their} own texts, emails, saved posts, records, calendar and chats, find the ones that answer it\nQuery: `;
 const Embeddings = z.object({ embeddings: z.array(z.array(z.number())) });
+const OpenAIEmbeddings = z.object({ data: z.array(z.object({ index: z.number(), embedding: z.array(z.number()) })) });
 /** An urgent embedding's deadline, every batch together: a warm query takes ~0.09 s, but Ollama unloads an idle model and
  *  loading it again took 4.2 s. A search or brief goes on without it past this. */
 const URGENT_MS = 6000;
+
+async function ollama(input: string[], signal: AbortSignal): Promise<number[][]> {
+  const response = await fetch(`${process.env.OLLAMA_URL ?? "http://127.0.0.1:11434"}/api/embed`, {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ model: EMBED_MODEL, input, dimensions: 1024, truncate: true }), signal,
+  });
+  if (!response.ok) throw new Error(`Ollama embed: ${response.status} ${(await response.text()).slice(0, 200)}`);
+  return Embeddings.parse(await response.json()).embeddings;
+}
+
+async function hosted(input: string[], signal: AbortSignal): Promise<number[][]> {
+  const keyFile = process.env.EMBED_API_KEY_FILE;
+  const key = process.env.EMBED_API_KEY ?? (keyFile ? readFileSync(keyFile, "utf8").trim() : process.env.LLM_API_KEY);
+  const response = await fetch(`${EMBED_URL}/v1/embeddings`, {
+    method: "POST", headers: { "content-type": "application/json", ...(key ? { authorization: `Bearer ${key}` } : {}) }, body: JSON.stringify({ model: EMBED_MODEL, input, dimensions: 1024 }), signal,
+  });
+  if (!response.ok) throw new Error(`${EMBEDDER} embed: ${response.status} ${(await response.text()).slice(0, 200)}`);
+  return OpenAIEmbeddings.parse(await response.json()).data.sort((a, b) => a.index - b.index).map(row => row.embedding);
+}
 
 /** Unit vectors for `texts`. A `query` gets the retrieval instruction and is `urgent`: someone waits on it, so it has a
  *  deadline. */
@@ -35,12 +60,8 @@ export async function embed(texts: readonly string[], { query = false, urgent = 
       if (start === undefined) return;
       const input = inputs.slice(start, start + EMBED_BATCH);
       try {
-        const response = await fetch(`${process.env.OLLAMA_URL ?? "http://127.0.0.1:11434"}/api/embed`, {
-          method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ model: EMBED_MODEL, input, dimensions: 1024, truncate: true }), signal: ended,
-        });
-        if (!response.ok) throw new Error(`Ollama embed: ${response.status} ${(await response.text()).slice(0, 200)}`);
-        const { embeddings } = Embeddings.parse(await response.json());
-        if (embeddings.length !== input.length) throw new Error(`Ollama embed: ${embeddings.length} vectors for ${input.length} texts`);
+        const embeddings = EMBED_URL ? await hosted(input, ended) : await ollama(input, ended);
+        if (embeddings.length !== input.length) throw new Error(`${EMBEDDER} embed: ${embeddings.length} vectors for ${input.length} texts`);
         embeddings.forEach((vector, at) => { out[start + at] = unit(vector); });
       } catch (error) {
         if (!failure) { failure = { error }; stop.abort(); }

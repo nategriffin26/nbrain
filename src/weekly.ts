@@ -10,7 +10,7 @@ import { cursorOk, readCursor } from "./events/store.js";
 import { CARD_SOURCES } from "./library/cards.js";
 import { libraryDigest } from "./library/digest.js";
 import { judge } from "./memory/search.js";
-import { embed } from "./memory/store.js";
+import { EMBEDDER, embed } from "./memory/store.js";
 import { notify } from "./notify.js";
 import { localTime } from "./time.js";
 import { workersAiSet } from "./workers-ai.js";
@@ -50,7 +50,7 @@ export async function recallLine(): Promise<string | undefined> {
 }
 
 /** Why search's two models failed a one-line call, nothing when they answered: the judge on Workers AI (not set is a
- *  failure too), the embeddings on Ollama. */
+ *  failure too), the embeddings on Ollama or the EMBED_URL endpoint. */
 export async function modelsCheck(): Promise<{ judge?: string; embeddings?: string }> {
   const why = (error: unknown): string => {
     // fetch hides why behind "fetch failed": its cause says refused, unknown host or bad port
@@ -72,7 +72,7 @@ export async function modelsLine(): Promise<string> {
   if (!failed.judge && !failed.embeddings) return "- Search judge and embeddings answered.";
   return [
     ...(failed.judge ? [`- Search judge did not answer (${failed.judge}): search is running without it.`] : []),
-    ...(failed.embeddings ? [`- Ollama's embeddings did not answer (${failed.embeddings}): search is running without meaning, and nothing new is indexed.`] : []),
+    ...(failed.embeddings ? [`- ${EMBEDDER}'s embeddings did not answer (${failed.embeddings}): search is running without meaning, and nothing new is indexed.`] : []),
   ].join("\n");
 }
 
