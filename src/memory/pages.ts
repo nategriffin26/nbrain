@@ -7,21 +7,21 @@
 import { readdir, readFile, realpath, stat } from "node:fs/promises";
 import { join, relative, resolve } from "node:path";
 import type { Pool } from "pg";
-import { AGENT_PAGES } from "../config.js";
+import { AGENT_PAGES, BRAIN_HOME } from "../config.js";
 import { type Agent, pageSource, ScopeError, sourcesFor } from "../mcp/types.js";
 import { type ItemInput, writeItems } from "./store.js";
 
 /** A path a caller asked the brain to read on this machine (save's file, skill_save's from), resolved through symlinks and
- *  `..` as the read will see it. Inside another agent's page root it is refused unless the caller may read every source
- *  (life or archive), so a path read never carries those pages past the scope that keeps them out of search. A path that
- *  does not resolve (nothing there yet) is checked as written, against the root as configured and as resolved. */
-export async function readablePath(agent: Agent, path: string, roots = AGENT_PAGES): Promise<string> {
+ *  `..` as the read will see it. Without life or archive scope it is refused inside another agent's page root (those pages
+ *  are kept out of its search) and inside BRAIN_HOME (the env file, tokens, captures and backups). A path that does not
+ *  resolve (nothing there yet) is checked as written, against each root as configured and as resolved. */
+export async function readablePath(agent: Agent, path: string, roots = AGENT_PAGES, home = BRAIN_HOME): Promise<string> {
   if (sourcesFor(agent) === undefined) return path;
   const real = await realpath(path).catch(() => resolve(path));
-  for (const { owner, root } of roots) {
-    if (owner === agent.name) continue;
+  const closed = [...roots.filter(each => each.owner !== agent.name).map(each => ({ root: each.root, what: `${each.owner}'s pages` })), { root: home, what: "the brain's own files" }];
+  for (const { root, what } of closed) {
     for (const top of new Set([root, await realpath(root).catch(() => root)])) {
-      if (real === top || real.startsWith(`${top}/`)) throw new ScopeError(`Not in ${agent.name}'s scope: ${path} is in ${owner}'s pages, which need life scope.`);
+      if (real === top || real.startsWith(`${top}/`)) throw new ScopeError(`Not in ${agent.name}'s scope: ${path} is in ${what}, which need life scope.`);
     }
   }
   return real;

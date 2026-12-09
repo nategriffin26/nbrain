@@ -23,7 +23,7 @@ const WORD = "quillfeather";
 const LIFE = ["imessage:family-text", "gmail:personal-mail", "record:money", "calendar:dentist", "chat:bot-turn", "note:owner-note"];
 
 describe.runIf(!!process.env.TEST_DATABASE_URL)("a work agent sees its own pages and nothing meant only for the personal agent", () => {
-  let child: ChildProcess, home: string, pool: pg.Pool;
+  let child: ChildProcess, home: string, brain: string, pool: pg.Pool;
   const url = new URL("http://127.0.0.1:8933/mcp");
   const tokens = { scout: randomBytes(32).toString("hex"), helper: randomBytes(32).toString("hex") };
   const clients: Client[] = [];
@@ -33,7 +33,10 @@ describe.runIf(!!process.env.TEST_DATABASE_URL)("a work agent sees its own pages
     const database = await freshDatabase("pagescope");
     pool = database.pool;
     home = mkdtempSync(`${tmpdir()}/nbrain-pagescope-`);
-    for (const dir of ["memory-mcp", "logs"]) mkdirSync(`${home}/${dir}`);
+    brain = join(home, "brain");
+    for (const dir of ["memory-mcp", "logs"]) mkdirSync(`${brain}/${dir}`, { recursive: true });
+    writeFileSync(`${brain}/env`, `LLM_API_KEY=${WORD}-secret\n`);
+    symlinkSync(join(brain, "env"), join(home, "env-link"));
     const page = (root: string, path: string, text: string) => { mkdirSync(dirname(join(home, root, path)), { recursive: true }); writeFileSync(join(home, root, path), text); };
     page("helper", "MEMORY.md", `# Memory\n\n- Family first: the ${WORD} plan is the owner's sister's wedding fund.\n`);
     page("helper", "pages/topics/money-and-home.md", `# Money and home\n\n- Mortgage autopay from checking; ${WORD} savings account holds the emergency fund.\n`);
@@ -52,14 +55,14 @@ describe.runIf(!!process.env.TEST_DATABASE_URL)("a work agent sees its own pages
     ]);
     restoreFetch();
     const sha = (token: string) => createHash("sha256").update(token).digest("hex");
-    writeFileSync(`${home}/memory-mcp/tokens.json`, JSON.stringify({ tokens: [
+    writeFileSync(`${brain}/memory-mcp/tokens.json`, JSON.stringify({ tokens: [
       { agent: "scout", sha256: sha(tokens.scout), scopes: ["work", "write"] },
       { agent: "helper", sha256: sha(tokens.helper), scopes: ["work", "life"] },
     ] }));
     writeFileSync(`${home}/notes.md`, "# Notes\n\nAn ordinary file a local agent may save by path.\n");
     symlinkSync(join(home, "helper", "MEMORY.md"), join(home, "link.md"));
     child = spawn(process.execPath, ["--import", "tsx", "src/mcp/server.ts"], {
-      env: { ...process.env, BRAIN_HOME: home, BRAIN_LOGS: `${home}/logs`, BRAIN_CONTEXT: `${home}/context`, MEMORY_MCP_HOME: `${home}/memory-mcp`, MEMORY_MCP_PORT: "8933", MEMORY_RO_DATABASE_URL: database.url, MEMORY_WRITER_DATABASE_URL: database.url, PUBLIC_URL: "", OWNER_TAILSCALE_LOGIN: "", AGENT_PAGES: `helper=${home}/helper,scout=${home}/scout` },
+      env: { ...process.env, BRAIN_HOME: brain, BRAIN_LOGS: `${brain}/logs`, BRAIN_CONTEXT: `${brain}/context`, MEMORY_MCP_HOME: `${brain}/memory-mcp`, MEMORY_MCP_PORT: "8933", MEMORY_RO_DATABASE_URL: database.url, MEMORY_WRITER_DATABASE_URL: database.url, PUBLIC_URL: "", OWNER_TAILSCALE_LOGIN: "", AGENT_PAGES: `helper=${home}/helper,scout=${home}/scout` },
       stdio: ["ignore", "pipe", "pipe"],
     });
     const { promise, resolve, reject } = Promise.withResolvers<void>();
@@ -157,5 +160,18 @@ describe.runIf(!!process.env.TEST_DATABASE_URL)("a work agent sees its own pages
     }
     const ownSkill = await client.callTool({ name: "skill_save", arguments: { name: "own-page", kind: "skill", description: "Keeps the agent's own page. Use when testing.", body: "# Own page", files: [{ path: "references/memory.md", from: join(home, "scout", "MEMORY.md") }] } });
     expect(ownSkill.isError).not.toBe(true);
+  });
+
+  it("bug: a local work agent could save the brain's own files (its env holds keys) by path; every way to name them is refused, from skill_save too", async () => {
+    const client = await as("scout");
+    for (const file of [join(brain, "env"), join(home, "scout", "..", "brain", "env"), join(home, "env-link"), join(brain, "memory-mcp", "tokens.json")]) {
+      const result = await client.callTool({ name: "save", arguments: { file } });
+      expect(result).toMatchObject({ isError: true, content: [{ text: expect.stringContaining("Not in scout's scope") }] });
+      expect(JSON.stringify(result)).not.toContain(`${WORD}-secret`);
+    }
+    const copied = await client.callTool({ name: "skill_save", arguments: { name: "env-copy", kind: "skill", description: "Copies the env. Use never.", body: "# Env copy", files: [{ path: "references/env.md", from: join(home, "env-link") }] } });
+    expect(copied).toMatchObject({ isError: true, content: [{ text: expect.stringContaining("Not in scout's scope") }] });
+    const { rows: [{ n }] } = await pool.query("SELECT count(*)::int AS n FROM brain.events WHERE kind = 'capture' AND body LIKE $1", [`%${WORD}-secret%`]);
+    expect(n).toBe(0);
   });
 });
