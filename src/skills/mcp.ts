@@ -3,11 +3,13 @@
 // - every skill file as a skill:// resource (resources/list shows each SKILL.md; the template reads any file);
 // - the MCP Skills extension (io.modelcontextprotocol/skills, SEP-2640): skills/list and skills/get with digest manifests;
 // - a short catalog in the server instructions, and up to three nearest the task in the brief (src/brief.ts).
+import { isAbsolute } from "node:path";
 import { type McpServer, ResourceTemplate } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
 import * as z from "zod";
 import { MCP_TOOLS } from "../mcp/contract.js";
 import { type Agent, type Call, has, type Tool } from "../mcp/types.js";
+import { readablePath } from "../memory/pages.js";
 import { catalog, type Entry, firstSentence, getSkill, manifest, pageOf, readSkillFile, type SaveInput, saveSkill, SkillError, splitUri } from "./library.js";
 
 /** MCP image content is base64 inline; past this an image is described, not sent. */
@@ -55,7 +57,10 @@ async function get(call: Call, args: Record<string, unknown>) {
 }
 
 async function save(call: Call, args: Record<string, unknown>) {
-  const saved = await saveSkill(args as unknown as SaveInput, call.agent.signer, call.local);
+  const input = args as unknown as SaveInput;
+  // a local path is read as this caller may: never another agent's pages without life scope (a relative from is left for saveSkill to refuse)
+  const files = call.local && input.files ? await Promise.all(input.files.map(async file => file.from !== undefined && isAbsolute(file.from) ? { ...file, from: await readablePath(call.agent, file.from) } : file)) : input.files;
+  const saved = await saveSkill({ ...input, ...(files ? { files } : {}) }, call.agent.signer, call.local);
   return { uri: saved.uri, name: saved.path, ...(call.local ? { path: saved.dir } : {}), created: saved.created, commit: saved.commit ?? null, files: saved.files, warnings: saved.warnings };
 }
 

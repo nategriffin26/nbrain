@@ -11,6 +11,7 @@ import { CallerError } from "../errors.js";
 import { MCP_TOOLS } from "../mcp/contract.js";
 import { type Call, ScopeError, type Tool } from "../mcp/types.js";
 import { researchId, savedId } from "./id.js";
+import { readablePath } from "../memory/pages.js";
 import { type Captured, readFileAt, readText, readUrl } from "./read.js";
 
 /** Pages are gone within years; a snapshot over this is not kept (the text still is). */
@@ -60,7 +61,12 @@ export const captureTools: Record<string, Tool> = {
     description: MCP_TOOLS.save.description,
     input: MCP_TOOLS.save.input as z.ZodObject<z.ZodRawShape>,
     scopes: ["write"], write: true,
-    run: (call: Call, args) => save({ reader: call.reader, writer: call.writer!, signer: call.agent.signer, via: call.agent.name, local: call.local }, args as SaveInput),
+    run: async (call: Call, args) => {
+      const input = args as SaveInput;
+      // a local path is read as this caller may: never another agent's pages without life scope
+      const file = call.local && input.file ? await readablePath(call.agent, input.file) : input.file;
+      return save({ reader: call.reader, writer: call.writer!, signer: call.agent.signer, via: call.agent.name, local: call.local }, { ...input, ...(file !== undefined ? { file } : {}) });
+    },
   },
 };
 

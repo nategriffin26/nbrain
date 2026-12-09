@@ -1,7 +1,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { once } from "node:events";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type pg from "pg";
@@ -53,11 +53,13 @@ describe.runIf(!!process.env.TEST_DATABASE_URL)("a work agent sees its own pages
     restoreFetch();
     const sha = (token: string) => createHash("sha256").update(token).digest("hex");
     writeFileSync(`${home}/memory-mcp/tokens.json`, JSON.stringify({ tokens: [
-      { agent: "scout", sha256: sha(tokens.scout), scopes: ["work"] },
+      { agent: "scout", sha256: sha(tokens.scout), scopes: ["work", "write"] },
       { agent: "helper", sha256: sha(tokens.helper), scopes: ["work", "life"] },
     ] }));
+    writeFileSync(`${home}/notes.md`, "# Notes\n\nAn ordinary file a local agent may save by path.\n");
+    symlinkSync(join(home, "helper", "MEMORY.md"), join(home, "link.md"));
     child = spawn(process.execPath, ["--import", "tsx", "src/mcp/server.ts"], {
-      env: { ...process.env, BRAIN_HOME: home, BRAIN_LOGS: `${home}/logs`, BRAIN_CONTEXT: `${home}/context`, MEMORY_MCP_HOME: `${home}/memory-mcp`, MEMORY_MCP_PORT: "8933", MEMORY_RO_DATABASE_URL: database.url, MEMORY_WRITER_DATABASE_URL: "", PUBLIC_URL: "", OWNER_TAILSCALE_LOGIN: "" },
+      env: { ...process.env, BRAIN_HOME: home, BRAIN_LOGS: `${home}/logs`, BRAIN_CONTEXT: `${home}/context`, MEMORY_MCP_HOME: `${home}/memory-mcp`, MEMORY_MCP_PORT: "8933", MEMORY_RO_DATABASE_URL: database.url, MEMORY_WRITER_DATABASE_URL: database.url, PUBLIC_URL: "", OWNER_TAILSCALE_LOGIN: "", AGENT_PAGES: `helper=${home}/helper,scout=${home}/scout` },
       stdio: ["ignore", "pipe", "pipe"],
     });
     const { promise, resolve, reject } = Promise.withResolvers<void>();
@@ -136,5 +138,24 @@ describe.runIf(!!process.env.TEST_DATABASE_URL)("a work agent sees its own pages
     expect(names).not.toContain("person");
     expect(() => privateTarget(scout, "pages-helper:MEMORY.md", { source: "pages-helper", thread: null }, false)).toThrow(ScopeError);
     expect(privateTarget(scout, "pages-scout:MEMORY.md", { source: "pages-scout", thread: null }, false)).toBe("pages-scout:MEMORY.md");
+  });
+
+  it("bug: a local work agent could copy the personal agent's page into its own reach through save's file or skill_save's from; every way to name that page is refused, its own pages and ordinary files are not", async () => {
+    const client = await as("scout");
+    for (const file of [join(home, "helper", "MEMORY.md"), join(home, "scout", "..", "helper", "pages", "topics", "money-and-home.md"), join(home, "link.md"), join(home, "helper", "journal")]) {
+      const result = await client.callTool({ name: "save", arguments: { file } });
+      expect(result).toMatchObject({ isError: true, content: [{ text: expect.stringContaining("Not in scout's scope") }] });
+      expect(JSON.stringify(result)).not.toContain(WORD);
+    }
+    const copied = await client.callTool({ name: "skill_save", arguments: { name: "page-copy", kind: "skill", description: "Copies a page. Use never.", body: "# Page copy", files: [{ path: "references/memory.md", from: join(home, "link.md") }] } });
+    expect(copied).toMatchObject({ isError: true, content: [{ text: expect.stringContaining("Not in scout's scope") }] });
+    const { rows: [{ n }] } = await pool.query("SELECT count(*)::int AS n FROM brain.events WHERE kind = 'capture' AND (body LIKE '%wedding fund%' OR body LIKE '%emergency fund%')");
+    expect(n).toBe(0);
+    for (const file of [join(home, "scout", "MEMORY.md"), join(home, "notes.md")]) {
+      const saved = await client.callTool({ name: "save", arguments: { file } });
+      expect(saved.isError).not.toBe(true);
+    }
+    const ownSkill = await client.callTool({ name: "skill_save", arguments: { name: "own-page", kind: "skill", description: "Keeps the agent's own page. Use when testing.", body: "# Own page", files: [{ path: "references/memory.md", from: join(home, "scout", "MEMORY.md") }] } });
+    expect(ownSkill.isError).not.toBe(true);
   });
 });

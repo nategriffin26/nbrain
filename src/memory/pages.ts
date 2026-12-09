@@ -4,12 +4,28 @@
 // A page is a .md file under its root, outside hidden folders and journal/: a journal is the agent's dated log of turns
 // the record already holds, and what lasts from it is folded into the pages, so indexing it would put stale state beside
 // the current page.
-import { readdir, readFile, stat } from "node:fs/promises";
-import { join, relative } from "node:path";
+import { readdir, readFile, realpath, stat } from "node:fs/promises";
+import { join, relative, resolve } from "node:path";
 import type { Pool } from "pg";
 import { AGENT_PAGES } from "../config.js";
-import { pageSource } from "../mcp/types.js";
+import { type Agent, pageSource, ScopeError, sourcesFor } from "../mcp/types.js";
 import { type ItemInput, writeItems } from "./store.js";
+
+/** A path a caller asked the brain to read on this machine (save's file, skill_save's from), resolved through symlinks and
+ *  `..` as the read will see it. Inside another agent's page root it is refused unless the caller may read every source
+ *  (life or archive), so a path read never carries those pages past the scope that keeps them out of search. A path that
+ *  does not resolve (nothing there yet) is checked as written, against the root as configured and as resolved. */
+export async function readablePath(agent: Agent, path: string, roots = AGENT_PAGES): Promise<string> {
+  if (sourcesFor(agent) === undefined) return path;
+  const real = await realpath(path).catch(() => resolve(path));
+  for (const { owner, root } of roots) {
+    if (owner === agent.name) continue;
+    for (const top of new Set([root, await realpath(root).catch(() => root)])) {
+      if (real === top || real.startsWith(`${top}/`)) throw new ScopeError(`Not in ${agent.name}'s scope: ${path} is in ${owner}'s pages, which need life scope.`);
+    }
+  }
+  return real;
+}
 
 async function pageFiles(dir: string): Promise<string[]> {
   const files: string[] = [];
