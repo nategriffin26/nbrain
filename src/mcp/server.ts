@@ -137,7 +137,7 @@ async function fetchScoped(agent: Agent, id: string, page?: number, privateItems
 const TOOLS: Record<string, Tool> = {
   brief: { ...MCP_TOOLS.brief, scopes: ["work", "life"], run: (call, args) => brief(call.agent, args as unknown as BriefInput, reader) },
   search: {
-    ...MCP_TOOLS.search, description: `${MCP_TOOLS.search.description} Work-scope tokens search only ${WORK_SOURCES.join(", ")}.`,
+    ...MCP_TOOLS.search, description: `${MCP_TOOLS.search.description} Work-scope tokens search only ${WORK_SOURCES.join(", ")} and their own agent's pages.`,
     scopes: ["work", "life"], run: (call, args) => searchScoped(call.agent, args),
   },
   sessions: { ...MCP_TOOLS.sessions, scopes: ["work", "life"], run: (call, args) => listSessions(reader, args as SessionWindow, { life: has(call.agent, "life") }) },

@@ -1,0 +1,140 @@
+import { spawn, type ChildProcess } from "node:child_process";
+import { createHash, randomBytes } from "node:crypto";
+import { once } from "node:events";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import type pg from "pg";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import * as z from "zod";
+import { indexPages } from "../memory/pages.js";
+import { writeItems } from "../memory/store.js";
+import { embedding, fakeModels, restoreFetch } from "../testai.js";
+import { freshDatabase } from "../testdb.js";
+import { ScopeError } from "./types.js";
+import { privateTarget } from "./writes.js";
+
+// Two agents keep pages: "helper", the owner's personal agent, whose pages hold family and money, and "scout", a work
+// agent. A work-scope token named scout must find its own pages and never the helper's, nor texts, mail, records,
+// calendar, chats or notes, on every read path a work token has. Runs the production HTTP server on real Postgres.
+const WORD = "quillfeather";
+const LIFE = ["imessage:family-text", "gmail:personal-mail", "record:money", "calendar:dentist", "chat:bot-turn", "note:owner-note"];
+
+describe.runIf(!!process.env.TEST_DATABASE_URL)("a work agent sees its own pages and nothing meant only for the personal agent", () => {
+  let child: ChildProcess, home: string, pool: pg.Pool;
+  const url = new URL("http://127.0.0.1:8933/mcp");
+  const tokens = { scout: randomBytes(32).toString("hex"), helper: randomBytes(32).toString("hex") };
+  const clients: Client[] = [];
+  const scout = { name: "scout", scopes: ["work" as const, "write" as const], signer: "scout" };
+
+  beforeAll(async () => {
+    const database = await freshDatabase("pagescope");
+    pool = database.pool;
+    home = mkdtempSync(`${tmpdir()}/nbrain-pagescope-`);
+    for (const dir of ["memory-mcp", "logs"]) mkdirSync(`${home}/${dir}`);
+    const page = (root: string, path: string, text: string) => { mkdirSync(dirname(join(home, root, path)), { recursive: true }); writeFileSync(join(home, root, path), text); };
+    page("helper", "MEMORY.md", `# Memory\n\n- Family first: the ${WORD} plan is the owner's sister's wedding fund.\n`);
+    page("helper", "pages/topics/money-and-home.md", `# Money and home\n\n- Mortgage autopay from checking; ${WORD} savings account holds the emergency fund.\n`);
+    page("scout", "MEMORY.md", `# Memory\n\n- The ${WORD} migration ships with the work agent's first release.\n`);
+    fakeModels(({ body }) => embedding(body.text!));
+    await indexPages(pool, [{ owner: "helper", root: join(home, "helper") }, { owner: "scout", root: join(home, "scout") }]);
+    const at = new Date("2026-12-01T15:00:00Z");
+    await writeItems(pool, [
+      { id: "imessage:family-text", source: "imessage", kind: "message", ext_id: "family-text", thread: "family", title: "", at, sender: "+15550100", body: `Mom: the ${WORD} recital is Sunday, bring the baby`, origin: "event" },
+      { id: "gmail:personal-mail", source: "gmail", kind: "message", ext_id: "personal-mail", title: `Your ${WORD} pediatrician visit`, at, sender: "clinic@example.com", body: `Personal: your daughter's ${WORD} checkup is confirmed.`, origin: "event" },
+      { id: "record:money", source: "record", kind: "record", ext_id: "money", title: `Bill: ${WORD} credit card`, at, body: `bill · ${WORD} credit card · $1,240.00 due Dec 20`, origin: "context" },
+      { id: "calendar:dentist", source: "calendar", kind: "event", ext_id: "dentist", title: `Dentist ${WORD}`, at, body: `Dentist ${WORD} with the family`, origin: "event" },
+      { id: "chat:bot-turn", source: "chat", kind: "message", ext_id: "bot-turn", title: "", at, sender: "helper", body: `Owner: remind me about the ${WORD} anniversary dinner`, origin: "event" },
+      { id: "note:owner-note", source: "note", kind: "note", ext_id: "owner-note", title: "", at, sender: "helper", body: `The owner's salary goes into the ${WORD} account.`, origin: "note" },
+      { id: "x:bookmark", source: "x", kind: "post", ext_id: "bookmark", title: "", at, sender: "@someone", body: `A thread on ${WORD} retrieval for agents.`, origin: "event" },
+    ]);
+    restoreFetch();
+    const sha = (token: string) => createHash("sha256").update(token).digest("hex");
+    writeFileSync(`${home}/memory-mcp/tokens.json`, JSON.stringify({ tokens: [
+      { agent: "scout", sha256: sha(tokens.scout), scopes: ["work"] },
+      { agent: "helper", sha256: sha(tokens.helper), scopes: ["work", "life"] },
+    ] }));
+    child = spawn(process.execPath, ["--import", "tsx", "src/mcp/server.ts"], {
+      env: { ...process.env, BRAIN_HOME: home, BRAIN_LOGS: `${home}/logs`, BRAIN_CONTEXT: `${home}/context`, MEMORY_MCP_HOME: `${home}/memory-mcp`, MEMORY_MCP_PORT: "8933", MEMORY_RO_DATABASE_URL: database.url, MEMORY_WRITER_DATABASE_URL: "", PUBLIC_URL: "", OWNER_TAILSCALE_LOGIN: "" },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    const { promise, resolve, reject } = Promise.withResolvers<void>();
+    // Bound a real child-process startup, not simulated application time.
+    const timer = setTimeout(() => reject(new Error("Test server did not bind port 8933")), 5000);
+    child.once("error", error => { clearTimeout(timer); reject(error); });
+    child.once("exit", () => { clearTimeout(timer); reject(new Error("Test server exited before listening")); });
+    child.stdout!.on("data", chunk => { if (String(chunk).includes("listening at")) { clearTimeout(timer); resolve(); } });
+    await promise;
+  }, 30_000);
+  afterAll(async () => {
+    await Promise.all(clients.map(client => client.close()));
+    if (child && child.exitCode === null) {
+      const exited = once(child, "exit");
+      child.kill("SIGTERM");
+      const timer = setTimeout(() => child.kill("SIGKILL"), 2000);
+      await exited;
+      clearTimeout(timer);
+    }
+    await pool?.end();
+    if (home) rmSync(home, { recursive: true, force: true });
+  });
+  async function as(agent: keyof typeof tokens) {
+    const client = new Client({ name: `${agent}-test`, version: "1" });
+    clients.push(client);
+    await client.connect(new StreamableHTTPClientTransport(url, { requestInit: { headers: { authorization: `Bearer ${tokens[agent]}` } } }));
+    return client;
+  }
+  const Found = z.object({ results: z.array(z.object({ id: z.string() })) });
+  const found = (result: { structuredContent?: unknown }) => Found.parse(result.structuredContent).results.map(hit => hit.id).sort();
+
+  it("control: the personal agent (life scope) finds every fixture, so a work search that finds none of them proves the scope", async () => {
+    const helper = await as("helper");
+    const hits = found(await helper.callTool({ name: "search", arguments: { query: WORD, limit: 30 } }));
+    expect(hits).toEqual(expect.arrayContaining(["pages-helper:MEMORY.md", "pages-helper:pages/topics/money-and-home.md", "pages-scout:MEMORY.md", ...LIFE, "x:bookmark"]));
+  });
+
+  it("bug: a work agent's search would show the personal agent's pages, family texts, personal mail or money; it finds only its own page and work sources", async () => {
+    const client = await as("scout");
+    for (const exact of [false, true]) {
+      expect(found(await client.callTool({ name: "search", arguments: { query: WORD, exact, limit: 30 } }))).toEqual(["pages-scout:MEMORY.md", "x:bookmark"]);
+    }
+    for (const source of [["pages-helper"], ["imessage"], ["gmail"], ["record"]]) {
+      const refused = await client.callTool({ name: "search", arguments: { query: WORD, source } });
+      expect(refused).toMatchObject({ isError: true, content: [{ text: expect.stringContaining(`Not in scout's scope: source ${source[0]}`) }] });
+    }
+  });
+
+  it("bug: a work agent could open the personal agent's page or a life item by id; fetch refuses every one and opens its own page", async () => {
+    const client = await as("scout");
+    for (const id of ["pages-helper:MEMORY.md", "pages-helper:pages/topics/money-and-home.md#0", ...LIFE]) {
+      const result = await client.callTool({ name: "fetch", arguments: { id } });
+      expect(result).toMatchObject({ isError: true, content: [{ text: expect.stringContaining("Not in scout's scope") }] });
+      expect(JSON.stringify(result)).not.toContain(WORD);
+    }
+    const own = await client.callTool({ name: "fetch", arguments: { id: "pages-scout:MEMORY.md" } });
+    expect(own.isError).not.toBe(true);
+    expect(own.structuredContent).toMatchObject({ id: "pages-scout:MEMORY.md", metadata: { source: "pages-scout", kind: "page" } });
+  });
+
+  it("bug: changes would list what came in on the personal agent's pages or in life sources; it counts only the work agent's own", async () => {
+    const client = await as("scout");
+    const result = await client.callTool({ name: "changes", arguments: { since: "2000-01-01" } });
+    const { counts, threads } = z.object({ content: z.tuple([z.object({ text: z.string() })]) }).transform(each => z.object({ counts: z.record(z.string(), z.number()), threads: z.array(z.object({ latest: z.object({ id: z.string() }) })) }).parse(JSON.parse(each.content[0].text))).parse(result);
+    expect(counts).toEqual({ "pages-scout": 1, x: 1 });
+    expect(threads.map(thread => thread.latest.id).sort()).toEqual(["pages-scout:MEMORY.md", "x:bookmark"]);
+    const refused = await client.callTool({ name: "changes", arguments: { since: "2000-01-01", source: ["pages-helper"] } });
+    expect(refused.isError).toBe(true);
+  });
+
+  it("a work agent has no sql or person tool, which would read every source; private refuses the personal agent's page like a missing one", async () => {
+    const client = await as("scout");
+    const names = (await client.listTools()).tools.map(tool => tool.name);
+    expect(names).toEqual(expect.arrayContaining(["search", "fetch", "changes"]));
+    expect(names).not.toContain("sql");
+    expect(names).not.toContain("person");
+    expect(() => privateTarget(scout, "pages-helper:MEMORY.md", { source: "pages-helper", thread: null }, false)).toThrow(ScopeError);
+    expect(privateTarget(scout, "pages-scout:MEMORY.md", { source: "pages-scout", thread: null }, false)).toBe("pages-scout:MEMORY.md");
+  });
+});

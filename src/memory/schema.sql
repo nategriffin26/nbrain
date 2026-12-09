@@ -62,9 +62,9 @@ create table if not exists brain.model_roles (
 -- One row per raw thing: a text, a mail, a record, a calendar event, a bookmark, a chat turn, a note, a capture, a skill.
 -- id: `<source>:<external_id>` of the brain.events row it came from (or an id from an older store the brain was loaded
 -- from). One item per (source, ext_id): a later copy rewrites it in place.
--- source: imessage | gmail | x | calendar | chat | omp | saved | research | skill | record | note | wiki (and home | dream from an older store)
+-- source: imessage | gmail | x | calendar | chat | omp | saved | research | skill | record | note | wiki | pages-<agent> (an agent's own pages) (and home | dream from an older store)
 -- kind: message | post | event | record | fact | note | page | doc
--- origin: event (from brain.events) | note (memory-mcp's remember) | skill (the skills index) | context (loaded from an older store; an event's copy wins over it)
+-- origin: event (from brain.events) | note (memory-mcp's remember) | skill (the skills index) | page (the pages index) | context (loaded from an older store; an event's copy wins over it)
 create table if not exists memory.items (
 	id text primary key,
 	source text not null,

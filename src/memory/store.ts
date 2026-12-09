@@ -95,7 +95,7 @@ export interface ItemInput {
   url?: string | null;
   body: string;
   meta?: Record<string, unknown>;
-  origin: "context" | "event" | "note" | "skill";
+  origin: "context" | "event" | "note" | "skill" | "page";
   event_id?: number | null;
   /** People on the item by id; handles below resolve to more. */
   people?: { id: string; role: string }[];

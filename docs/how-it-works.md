@@ -24,6 +24,7 @@ These arrive without a connector:
 - `chat`: conversations your own bots write into `brain.events` as `chat.turn` events. No connector for them ships here.
 - `saved` and `research`: what the `save` tool or `nbrain save` keeps. `nbrain save … --as research` stores a research write-up as source `research`: searchable by work tokens, never carded.
 - `note`: what agents leave with `remember`, searchable at once.
+- `pages-<agent>`: the Markdown pages each agent in `AGENT_PAGES` keeps about itself and you, one item per page, searchable within a minute of a change. A rewritten page replaces its item and a deleted one is dropped, so search shows each page as it now stands. Journals (`journal/`) and hidden folders are left out: a journal is the agent's dated log of turns the record already holds, and what lasts from it moves into the pages.
 
 ### Capture
 
@@ -164,6 +165,7 @@ Once a week, at the first tick from 09:00 on Sunday, ingest sends a message thro
 | `eval` | Sunday after 04:00 | The retrieval eval, when a question file exists; the first morning after a missed week |
 | `weekly` | Sunday from 09:00 | The Sunday message |
 | `memory_skills` | every minute | Skills and styles into search |
+| `memory_pages` | every minute | Agents' own pages into search; deleted pages out |
 
 A loop never overlaps itself; a failed run is logged and tried again at the next tick.
 
@@ -179,7 +181,7 @@ Every caller is a token: an agent name and its scopes. A tool is offered to a to
 | `sql` | archive |
 | `save`, `remember`, `correct`, `private`, `library_mark`, `skill_save` | write |
 
-- `work` reads the work profile files and now's project blocks, and searches and opens only X bookmarks, saved pages, research notes, skills, coding sessions and an older store's `wiki`.
+- `work` reads the work profile files and now's project blocks, and searches and opens only X bookmarks, saved pages, research notes, skills, coding sessions, an older store's `wiki`, and the pages of the agent the token is named for (`pages-<agent>`). Another agent's pages need life scope: they hold what that agent knows of your life.
 - `life` adds `life.md`, the Life block, people and every source, including mail, texts, calendar, records, chats and notes, and private items when asked.
 - `archive` adds `sql` and `fetch` of any item.
 - `write` signs each write with the token's agent name, never a name the caller gives.

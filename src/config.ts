@@ -50,6 +50,23 @@ export const ASSISTANT_MEMORY = process.env.ASSISTANT_MEMORY ?? "";
 if (!PROFILE_ON && !ASSISTANT_MEMORY) throw new Error("BRAIN_PROFILE=off needs ASSISTANT_MEMORY, the assistant's own memory file");
 
 /**
+ * Agents' own pages (AGENT_PAGES, a comma list of agent=/absolute/root): the Markdown pages each agent keeps about itself
+ * and the owner, searchable as source pages-<agent> (memory/pages.ts). A work-scope token sees only the pages of the agent
+ * it is named for (mcp/types.ts sourcesFor). Unset, there are none.
+ */
+export const AGENT_PAGES = pageRoots(process.env.AGENT_PAGES ?? "");
+export function pageRoots(value: string): { owner: string; root: string }[] {
+  const roots = value.split(",").map(each => each.trim()).filter(Boolean).map(entry => {
+    const [, owner, root] = /^([a-z0-9][a-z0-9._-]*)=(\/.*)$/i.exec(entry) ?? [];
+    if (!owner || !root) throw new Error(`AGENT_PAGES: ${entry} is not agent=/absolute/root`);
+    return { owner, root: root.replace(/(.)\/+$/, "$1") };
+  });
+  const twice = roots.find((each, at) => roots.findIndex(other => other.owner === each.owner) !== at);
+  if (twice) throw new Error(`AGENT_PAGES names ${twice.owner} twice; one root per agent`);
+  return roots;
+}
+
+/**
  * memory-mcp's Postgres pool sizes, and each login role's CONNECTION LIMIT (`nbrain init`, checked by `nbrain
  * doctor`): the pool plus headroom for the standby copy that overlaps the live one during a restart. A limit below the
  * pool makes calls fail with "too many connections for role" once enough run at once.

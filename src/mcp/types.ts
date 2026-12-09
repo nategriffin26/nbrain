@@ -31,5 +31,8 @@ export const has = (agent: Agent, scope: Scope) => agent.scopes.includes(scope);
  *  what agents saved, skills and styles, and the owner's own omp work sessions. Never texts, mail, records, calendar,
  *  bot chats or notes. */
 export const WORK_SOURCES = ["x", "wiki", "saved", "research", "skill", "omp"];
-/** Sources this agent may search or open; undefined means every source. */
-export const sourcesFor = (agent: Agent) => has(agent, "life") || has(agent, "archive") ? undefined : has(agent, "work") ? WORK_SOURCES : [];
+/** The source of an agent's own pages (AGENT_PAGES, memory/pages.ts). */
+export const pageSource = (agent: string) => `pages-${agent}`;
+/** Sources this agent may search or open; undefined means every source. A work-scope token adds the pages of the agent
+ *  it is named for and no other agent's: another agent's pages hold what that agent knows of the owner's life. */
+export const sourcesFor = (agent: Agent) => has(agent, "life") || has(agent, "archive") ? undefined : has(agent, "work") ? [...WORK_SOURCES, pageSource(agent.name)] : [];

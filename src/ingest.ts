@@ -16,6 +16,7 @@ import { evalWeekly } from "./eval/recall.js";
 import { captureCards } from "./library/capture.js";
 import { triageCards } from "./library/cards.js";
 import { indexEvents } from "./memory/events.js";
+import { indexPages } from "./memory/pages.js";
 import { extractRecords, prepareReader } from "./memory/records.js";
 import { writeNow } from "./now.js";
 import { indexSkills } from "./skills/indexer.js";
@@ -58,6 +59,8 @@ LOOPS.push(
   { name: "eval", every: 10 * MINUTE, run: () => evalWeekly(pool) },
   // skills and styles saved in the context repo (or edited by hand), searchable within a minute
   { name: "memory_skills", every: MINUTE, run: () => indexSkills(pool) },
+  // agents' own pages (AGENT_PAGES): a page rewritten or deleted is searchable as it now stands within a minute
+  { name: "memory_pages", every: MINUTE, run: () => indexPages(pool) },
 );
 // The profile layer (PROFILE_ON): corrections and private marks into the profile, the curator's nightly pass and now.md.
 if (PROFILE_ON) LOOPS.push(
