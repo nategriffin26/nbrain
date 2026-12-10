@@ -14,7 +14,7 @@ it("answers a style with its whole DESIGN.md past one 32 KB page, and the SKILL.
   const filler = Array.from({ length: 600 }, (_, i) => `- **token-${i}** (#000000): a reason long enough to fill the page, line ${i}.`).join("\n");
   const design = `---\nversion: alpha\nname: Long\ncolors:\n  primary: "#000000"\n---\n\n## Overview\n\nLong.\n\n## Colors\n\n${filler}\n\n## Do's and Don'ts\n\n- Do keep this last rule. Why: it is the one an agent must not miss.\n`;
   expect(design.length).toBeGreaterThan(32 * 1024);
-  const saved = await saveSkill({ name: "long", kind: "style", description: "A long style.", body: "# Long", files: [{ path: "DESIGN.md", content: design }] }, "omp", false);
+  const saved = await saveSkill({ name: "long", kind: "style", description: "A long style.", body: "# Long", files: [{ path: "DESIGN.md", content: design }] }, "omp");
   const answer = await SKILL_TOOLS.skill_get!.run(call, { name: "styles/long" }) as { design: string; digest: string; files: string[]; design_continues?: string };
   expect(answer.design).toBe(design);
   expect(answer.design_continues).toBeUndefined();

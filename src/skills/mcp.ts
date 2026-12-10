@@ -8,9 +8,9 @@ import { type McpServer, ResourceTemplate } from "@modelcontextprotocol/sdk/serv
 import { ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
 import * as z from "zod";
 import { MCP_TOOLS } from "../mcp/contract.js";
-import { type Agent, type Call, has, type Tool } from "../mcp/types.js";
-import { readablePath } from "../memory/pages.js";
-import { catalog, type Entry, firstSentence, getSkill, manifest, pageOf, readSkillFile, type SaveInput, saveSkill, SkillError, splitUri } from "./library.js";
+import { readLocalFile } from "../mcp/local-file.js";
+import { type Agent, type Call, has, ScopeError, type Tool } from "../mcp/types.js";
+import { catalog, type Entry, firstSentence, getSkill, manifest, pageOf, readSkillFile, type SaveFile, type SaveInput, saveSkill, SkillError, splitUri } from "./library.js";
 
 /** MCP image content is base64 inline; past this an image is described, not sent. */
 const IMAGE_BYTES = 5 * 1024 * 1024;
@@ -57,10 +57,15 @@ async function get(call: Call, args: Record<string, unknown>) {
 }
 
 async function save(call: Call, args: Record<string, unknown>) {
-  const input = args as unknown as SaveInput;
-  // a local path is read as this caller may: never another agent's pages without life scope (a relative from is left for saveSkill to refuse)
-  const files = call.local && input.files ? await Promise.all(input.files.map(async file => file.from !== undefined && isAbsolute(file.from) ? { ...file, from: await readablePath(call.agent, file.from) } : file)) : input.files;
-  const saved = await saveSkill({ ...input, ...(files ? { files } : {}) }, call.agent.signer, call.local);
+  const input = args as unknown as Omit<SaveInput, "files"> & { files?: (Omit<SaveFile, "bytes"> & { from?: string })[] };
+  // `from` is read here, as this caller may read a local path (mcp/local-file.ts), and handed on as the bytes it read
+  const files = input.files && await Promise.all(input.files.map(async ({ from, ...file }): Promise<SaveFile> => {
+    if (from === undefined) return file;
+    if (!call.local) throw new ScopeError(`${file.path}: from reads a path on the brain's machine, which only a local agent may give; send the file as content or base64.`);
+    if (!isAbsolute(from)) throw new SkillError(`${file.path}: from must be an absolute path.`);
+    return { ...file, bytes: await readLocalFile(call.agent, from) };
+  }));
+  const saved = await saveSkill({ ...input, ...(files ? { files } : {}) }, call.agent.signer);
   return { uri: saved.uri, name: saved.path, ...(call.local ? { path: saved.dir } : {}), created: saved.created, commit: saved.commit ?? null, files: saved.files, warnings: saved.warnings };
 }
 

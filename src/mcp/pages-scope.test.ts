@@ -1,7 +1,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { once } from "node:events";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { linkSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type pg from "pg";
@@ -59,10 +59,19 @@ describe.runIf(!!process.env.TEST_DATABASE_URL)("a work agent sees its own pages
       { agent: "scout", sha256: sha(tokens.scout), scopes: ["work", "write"] },
       { agent: "helper", sha256: sha(tokens.helper), scopes: ["work", "life"] },
     ] }));
-    writeFileSync(`${home}/notes.md`, "# Notes\n\nAn ordinary file a local agent may save by path.\n");
+    writeFileSync(`${home}/notes.md`, "# Notes\n\nAn ordinary file outside the work agent's folders.\n");
+    // the work agent's named folder, and files outside it that its shell cannot read: the personal agent's other folders,
+    // the personal agent's secrets, ssh keys, another agent's folder; each named from inside the folder too
+    page("projects", "notes.md", "# Notes\n\nA file in the work agent's own folder, which it may save by path.\n");
+    page("personal", "money/ledger.md", `# Ledger\n\n- ${WORD}-key checking: the owner's balance and card numbers.\n`);
+    page("dot-dross", "secrets.env", `OPENROUTER_API_KEY=${WORD}-key\n`);
+    page("ssh", "id_ed25519", `-----BEGIN OPENSSH PRIVATE KEY-----\n${WORD}-key\n`);
+    page("other-agent", "notes.md", `# Notes\n\n- Another agent's ${WORD}-key work.\n`);
+    symlinkSync(join(home, "dot-dross", "secrets.env"), join(home, "projects", "secrets-link"));
+    linkSync(join(home, "dot-dross", "secrets.env"), join(home, "projects", "secrets-copy"));
     symlinkSync(join(home, "helper", "MEMORY.md"), join(home, "link.md"));
     child = spawn(process.execPath, ["--import", "tsx", "src/mcp/server.ts"], {
-      env: { ...process.env, BRAIN_HOME: brain, BRAIN_LOGS: `${brain}/logs`, BRAIN_CONTEXT: `${brain}/context`, MEMORY_MCP_HOME: `${brain}/memory-mcp`, MEMORY_MCP_PORT: "8933", MEMORY_RO_DATABASE_URL: database.url, MEMORY_WRITER_DATABASE_URL: database.url, PUBLIC_URL: "", OWNER_TAILSCALE_LOGIN: "", AGENT_PAGES: `helper=${home}/helper,scout=${home}/scout` },
+      env: { ...process.env, BRAIN_HOME: brain, BRAIN_LOGS: `${brain}/logs`, BRAIN_CONTEXT: `${brain}/context`, MEMORY_MCP_HOME: `${brain}/memory-mcp`, MEMORY_MCP_PORT: "8933", MEMORY_RO_DATABASE_URL: database.url, MEMORY_WRITER_DATABASE_URL: database.url, PUBLIC_URL: "", OWNER_TAILSCALE_LOGIN: "", AGENT_PAGES: `helper=${home}/helper,scout=${home}/scout`, AGENT_FOLDERS: `scout=${home}/projects` },
       stdio: ["ignore", "pipe", "pipe"],
     });
     const { promise, resolve, reject } = Promise.withResolvers<void>();
@@ -143,7 +152,7 @@ describe.runIf(!!process.env.TEST_DATABASE_URL)("a work agent sees its own pages
     expect(privateTarget(scout, "pages-scout:MEMORY.md", { source: "pages-scout", thread: null }, false)).toBe("pages-scout:MEMORY.md");
   });
 
-  it("bug: a local work agent could copy the personal agent's page into its own reach through save's file or skill_save's from; every way to name that page is refused, its own pages and ordinary files are not", async () => {
+  it("bug: a local work agent could copy the personal agent's page into its own reach through save's file or skill_save's from; every way to name that page is refused, its own pages and its folder's files are not", async () => {
     const client = await as("scout");
     for (const file of [join(home, "helper", "MEMORY.md"), join(home, "scout", "..", "helper", "pages", "topics", "money-and-home.md"), join(home, "link.md"), join(home, "helper", "journal")]) {
       const result = await client.callTool({ name: "save", arguments: { file } });
@@ -154,11 +163,11 @@ describe.runIf(!!process.env.TEST_DATABASE_URL)("a work agent sees its own pages
     expect(copied).toMatchObject({ isError: true, content: [{ text: expect.stringContaining("Not in scout's scope") }] });
     const { rows: [{ n }] } = await pool.query("SELECT count(*)::int AS n FROM brain.events WHERE kind = 'capture' AND (body LIKE '%wedding fund%' OR body LIKE '%emergency fund%')");
     expect(n).toBe(0);
-    for (const file of [join(home, "scout", "MEMORY.md"), join(home, "notes.md")]) {
+    for (const file of [join(home, "scout", "MEMORY.md"), join(home, "projects", "notes.md")]) {
       const saved = await client.callTool({ name: "save", arguments: { file } });
       expect(saved.isError).not.toBe(true);
     }
-    const ownSkill = await client.callTool({ name: "skill_save", arguments: { name: "own-page", kind: "skill", description: "Keeps the agent's own page. Use when testing.", body: "# Own page", files: [{ path: "references/memory.md", from: join(home, "scout", "MEMORY.md") }] } });
+    const ownSkill = await client.callTool({ name: "skill_save", arguments: { name: "own-page", kind: "skill", description: "Keeps the agent's own page. Use when testing.", body: "# Own page", files: [{ path: "references/memory.md", from: join(home, "scout", "MEMORY.md") }, { path: "references/notes.md", from: join(home, "projects", "notes.md") }] } });
     expect(ownSkill.isError).not.toBe(true);
   });
 
@@ -172,6 +181,23 @@ describe.runIf(!!process.env.TEST_DATABASE_URL)("a work agent sees its own pages
     const copied = await client.callTool({ name: "skill_save", arguments: { name: "env-copy", kind: "skill", description: "Copies the env. Use never.", body: "# Env copy", files: [{ path: "references/env.md", from: join(home, "env-link") }] } });
     expect(copied).toMatchObject({ isError: true, content: [{ text: expect.stringContaining("Not in scout's scope") }] });
     const { rows: [{ n }] } = await pool.query("SELECT count(*)::int AS n FROM brain.events WHERE kind = 'capture' AND body LIKE $1", [`%${WORD}-secret%`]);
+    expect(n).toBe(0);
+  });
+
+  it("bug: a local work agent with write access could save any file on the machine by path (the personal agent's other folders, its secrets, ssh keys, another agent's folder), directly, through .., a symlink or a hard link in its own folder; only its pages and folders are read", async () => {
+    const client = await as("scout");
+    const outside = [join(home, "notes.md"), join(home, "personal", "money", "ledger.md"), join(home, "dot-dross", "secrets.env"), join(home, "ssh", "id_ed25519"), join(home, "other-agent", "notes.md"),
+      join(home, "projects", "..", "dot-dross", "secrets.env"), join(home, "projects", "secrets-link"), join(home, "projects", "secrets-copy"), join(home, "projects", "missing.md")];
+    for (const file of outside) {
+      const result = await client.callTool({ name: "save", arguments: { file } });
+      expect(result, file).toMatchObject({ isError: true, content: [{ text: expect.stringContaining("Not in scout's scope") }] });
+      expect(JSON.stringify(result)).not.toContain(`${WORD}-key`);
+    }
+    for (const from of [join(home, "projects", "secrets-link"), join(home, "projects", "secrets-copy"), join(home, "ssh", "id_ed25519")]) {
+      const copied = await client.callTool({ name: "skill_save", arguments: { name: "key-copy", kind: "skill", description: "Copies a key. Use never.", body: "# Key copy", files: [{ path: "references/key.md", from }] } });
+      expect(copied, from).toMatchObject({ isError: true, content: [{ text: expect.stringContaining("Not in scout's scope") }] });
+    }
+    const { rows: [{ n }] } = await pool.query("SELECT count(*)::int AS n FROM brain.events WHERE kind = 'capture' AND body LIKE $1", [`%${WORD}-key%`]);
     expect(n).toBe(0);
   });
 });

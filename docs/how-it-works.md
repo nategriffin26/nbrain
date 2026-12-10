@@ -34,7 +34,7 @@ Any agent with write scope can call `save`; from a shell, `nbrain save <url> --w
 - YouTube goes through `yt-dlp`: title, channel, description and the caption transcript.
 - PDFs go through unpdf; a scan with no text layer is refused.
 - Pages go through Defuddle. A page that yields fewer than 200 words, or refuses a plain fetch, is read again through `PAGE_READER` when it is set.
-- Local files (PDF, HTML or text) are read only for local callers. Without life or archive scope, a caller cannot read a path (after symlinks and `..`) inside `$BRAIN_HOME` or another agent's `AGENT_PAGES` root, here or through `skill_save`'s `from`.
+- Local files (PDF, HTML or text) are read only for local callers. A caller with life or archive scope reads any path. A work-scope caller reads only files in its own agent's `AGENT_PAGES` root and the folders `AGENT_FOLDERS` names for it, never inside `$BRAIN_HOME` or another agent's root, here or through `skill_save`'s `from`. The path is resolved through symlinks and `..` before the check, the file read is proven to be the one checked, and a file with a second hard link is refused, so no name inside those folders reaches a file outside them.
 
 URLs are canonicalised (tracking parameters removed, `twitter.com` read as `x.com`), so saving the same thing twice answers `already`. The fetched page or PDF, up to 25 MB, is kept under `$BRAIN_HOME/captures`, because pages disappear. The reason given with `why` becomes each chunk's context line at once, so the item is found by why it was kept. Within minutes the library triage adds a summary, up to five tags and a context sentence for every chunk, indexed with the chunk ([contextual retrieval](research.md#capture-and-retrieval-of-saved-things)).
 

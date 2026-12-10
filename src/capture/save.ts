@@ -3,34 +3,34 @@
 // (library/cards.ts) then summarizes and tags it and, when it is worth keeping, cards it. Saved `--as research` (a
 // research synthesis), it becomes source `research`: searchable, never carded.
 import { mkdir, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import type { Pool } from "pg";
 import * as z from "zod";
 import { BRAIN_HOME, OWNER } from "../config.js";
 import { CallerError } from "../errors.js";
 import { MCP_TOOLS } from "../mcp/contract.js";
+import { readLocalFile } from "../mcp/local-file.js";
 import { type Call, ScopeError, type Tool } from "../mcp/types.js";
 import { researchId, savedId } from "./id.js";
-import { readablePath } from "../memory/pages.js";
-import { type Captured, readFileAt, readText, readUrl } from "./read.js";
+import { type Captured, readFileBytes, readText, readUrl } from "./read.js";
 
 /** Pages are gone within years; a snapshot over this is not kept (the text still is). */
 const SNAPSHOT_MAX = 25 * 1024 * 1024;
 
-/** `project`: the project it is for (the card's first project). `as`: "research" from the CLI only. */
-export interface SaveInput { url?: string; text?: string; title?: string; why?: string; file?: string; project?: string; as?: "research" }
+/** `project`: the project it is for (the card's first project). `as`: "research" from the CLI only. `file`: a local file's
+ *  name and the bytes its caller was allowed to read. */
+export interface SaveInput { url?: string; text?: string; title?: string; why?: string; file?: { name: string; bytes: Buffer }; project?: string; as?: "research" }
 /** Who saves and through which pools: the MCP call's, or the CLI's (one pool, signed as the owner). */
-export interface Saver { reader: Pool; writer: Pool; signer: string; via: string; local: boolean }
+export interface Saver { reader: Pool; writer: Pool; signer: string; via: string }
 
 const words = (text: string) => text.split(/\s+/).filter(Boolean).length;
 
 export async function save(who: Saver, input: SaveInput) {
   const given = [input.url, input.text, input.file].filter(each => each !== undefined && each !== "").length;
   if (given !== 1) throw new CallerError("Give exactly one of url, text or file.");
-  if (input.file !== undefined && !who.local) throw new ScopeError("file reads a path on this machine; only a local caller may use it. Send the text instead.");
   const why = input.why?.replace(/\s+/g, " ").trim().slice(0, 500) ?? "";
   const project = input.project?.trim();
-  const read: Captured = input.url ? await readUrl(input.url) : input.file ? await readFileAt(input.file, input.title) : readText(input.text!, input.title);
+  const read: Captured = input.url ? await readUrl(input.url) : input.file ? await readFileBytes(input.file.name, input.file.bytes, input.title) : readText(input.text!, input.title);
   if (read.body.trim() === "") throw new CallerError("Nothing readable was found to keep.");
   const title = (input.url && input.title?.trim()) || read.title;
   const id = input.as === "research" ? researchId(read.external_id) : savedId(read.external_id);
@@ -62,10 +62,10 @@ export const captureTools: Record<string, Tool> = {
     input: MCP_TOOLS.save.input as z.ZodObject<z.ZodRawShape>,
     scopes: ["write"], write: true,
     run: async (call: Call, args) => {
-      const input = args as SaveInput;
-      // a local path is read as this caller may: never another agent's pages without life scope
-      const file = call.local && input.file ? await readablePath(call.agent, input.file) : input.file;
-      return save({ reader: call.reader, writer: call.writer!, signer: call.agent.signer, via: call.agent.name, local: call.local }, { ...input, ...(file !== undefined ? { file } : {}) });
+      const { file, ...input } = args as Omit<SaveInput, "file"> & { file?: string };
+      if (file !== undefined && file !== "" && !call.local) throw new ScopeError("file reads a path on this machine; only a local caller may use it. Send the text instead.");
+      const local = file ? { name: basename(file), bytes: await readLocalFile(call.agent, file) } : undefined;
+      return save({ reader: call.reader, writer: call.writer!, signer: call.agent.signer, via: call.agent.name }, { ...input, ...(local ? { file: local } : {}) });
     },
   },
 };
@@ -81,7 +81,7 @@ export async function captureCommand(args: string[]): Promise<void> {
   const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL, max: 2 });
   try {
     const text = target === "-" ? await new Response(process.stdin as unknown as ReadableStream).text() : undefined;
-    const answer = await save({ reader: pool, writer: pool, signer: OWNER.name, via: "cli", local: true }, { ...(text === undefined ? { url: target } : { text }), ...(flag("title") ? { title: flag("title") } : {}), ...(flag("why") ? { why: flag("why") } : {}), ...(flag("project") ? { project: flag("project") } : {}), ...(flag("as") ? { as: "research" as const } : {}) });
+    const answer = await save({ reader: pool, writer: pool, signer: OWNER.name, via: "cli" }, { ...(text === undefined ? { url: target } : { text }), ...(flag("title") ? { title: flag("title") } : {}), ...(flag("why") ? { why: flag("why") } : {}), ...(flag("project") ? { project: flag("project") } : {}), ...(flag("as") ? { as: "research" as const } : {}) });
     console.log(JSON.stringify(answer, null, 2));
   } finally { await pool.end(); }
 }

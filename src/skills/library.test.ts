@@ -27,22 +27,22 @@ it("refuses paths that leave the skill", () => {
 
 it("saves a skill whose manifest digests are the files' sha256, committed as the signer", async () => {
   const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0, 1, 2, 3]);
-  const saved = await saveSkill({ ...skill, files: [{ path: "examples/page.md", content: "# A page\n" }, { path: "assets/shot.png", base64: png.toString("base64") }] }, "omp", false);
+  const saved = await saveSkill({ ...skill, files: [{ path: "examples/page.md", content: "# A page\n" }, { path: "assets/shot.png", base64: png.toString("base64") }] }, "omp");
   expect(saved.files.map(file => file.path)).toEqual(["SKILL.md", "assets/shot.png", "examples/page.md"]);
   for (const file of saved.files) expect(file.digest).toBe(`sha256:${createHash("sha256").update(readFileSync(`${context}/skills/explainer/${file.path}`)).digest("hex")}`);
   expect(execFileSync("git", ["-C", context, "log", "--format=%an %s"], { encoding: "utf8" }).trim()).toBe("omp skill explainer: created by omp");
-  await expect(saveSkill({ ...skill, files: [{ path: "../escape.md", content: "x" }] }, "omp", false)).rejects.toThrow(SkillError);
+  await expect(saveSkill({ ...skill, files: [{ path: "../escape.md", content: "x" }] }, "omp")).rejects.toThrow(SkillError);
 });
 
 it("updates only from the SKILL.md the writer read", async () => {
-  await expect(saveSkill(skill, "omp", false)).rejects.toThrow(/exists\. Read it first/);
-  await expect(saveSkill({ ...skill, base: digestOf("stale") }, "omp", false)).rejects.toThrow(/changed since you read it/);
+  await expect(saveSkill(skill, "omp")).rejects.toThrow(/exists\. Read it first/);
+  await expect(saveSkill({ ...skill, base: digestOf("stale") }, "omp")).rejects.toThrow(/changed since you read it/);
   const { files } = await getSkill("explainer");
   const base = files.find(file => file.path === "SKILL.md")!.digest;
-  const saved = await saveSkill({ ...skill, body: `${skill.body}\n\nAdd a check after each mechanic.`, base, remove: ["assets/shot.png"] }, "grok", false);
+  const saved = await saveSkill({ ...skill, body: `${skill.body}\n\nAdd a check after each mechanic.`, base, remove: ["assets/shot.png"] }, "grok");
   expect(saved.created).toBe(false);
   expect(saved.files.map(file => file.path)).toEqual(["SKILL.md", "examples/page.md"]);
-  await expect(saveSkill({ ...skill, base }, "omp", false)).rejects.toThrow(/changed since you read it/);
+  await expect(saveSkill({ ...skill, base }, "omp")).rejects.toThrow(/changed since you read it/);
   expect((await getSkill("skill://skills/explainer/SKILL.md")).entry.author).toBe("grok");
 });
 
@@ -85,7 +85,7 @@ it("serves a design system's DESIGN.md with each component's and block's own doc
     { path: "components/button-group.md", content: "# Button group\n\nTwo or three related actions.\n" },
     { path: "components/button-group/default.png", base64: shot },
     { path: "blocks/composer.md", content: "# Composer\n\nWhere a message is written.\n" }, { path: "blocks/composer.png", base64: shot },
-  ] }, "omp", false);
+  ] }, "omp");
   const { entry, design: served } = await getSkill("styles/ink");
   expect(entry.design).toBe(true);
   expect(served!.text).toBe(design());
@@ -98,32 +98,32 @@ it("serves a design system's DESIGN.md with each component's and block's own doc
 });
 
 it("refuses a DESIGN.md the linter fails, leaving the saved style as it was", async () => {
-  await expect(saveSkill({ ...ink, name: "smudge", files: [{ path: "DESIGN.md", content: design("{colors.nope}") }] }, "omp", false)).rejects.toThrow(/\{colors\.nope\} does not resolve/);
+  await expect(saveSkill({ ...ink, name: "smudge", files: [{ path: "DESIGN.md", content: design("{colors.nope}") }] }, "omp")).rejects.toThrow(/\{colors\.nope\} does not resolve/);
   await expect(getSkill("styles/smudge")).rejects.toThrow(SkillError);
   const commits = execFileSync("git", ["-C", context, "rev-list", "--count", "HEAD"], { encoding: "utf8" });
   const base = (await getSkill("styles/ink")).files.find(file => file.path === "SKILL.md")!.digest;
-  await expect(saveSkill({ ...ink, base, files: [{ path: "DESIGN.md", content: design("{colors.nope}") }] }, "omp", false)).rejects.toThrow(SkillError);
+  await expect(saveSkill({ ...ink, base, files: [{ path: "DESIGN.md", content: design("{colors.nope}") }] }, "omp")).rejects.toThrow(SkillError);
   expect(readFileSync(`${context}/styles/ink/DESIGN.md`, "utf8")).toBe(design());
   expect(execFileSync("git", ["-C", context, "rev-list", "--count", "HEAD"], { encoding: "utf8" })).toBe(commits);
 });
 
 it("returns the linter's warnings, but not for tokens no component references", async () => {
-  const saved = await saveSkill({ ...ink, name: "ash", files: [{ path: "DESIGN.md", content: design(undefined, '  text-muted: "#71717A"\n') }] }, "omp", false);
+  const saved = await saveSkill({ ...ink, name: "ash", files: [{ path: "DESIGN.md", content: design(undefined, '  text-muted: "#71717A"\n') }] }, "omp");
   expect(saved.warnings.some(warning => warning.includes("No 'primary' color"))).toBe(true);
   expect(saved.warnings.filter(warning => warning.includes("never referenced"))).toEqual([]);
 });
 
 it("refuses a stale base after a save that changed only a supporting file", async () => {
   const read = (await getSkill("styles/ink")).files.find(file => file.path === "SKILL.md")!.digest;
-  await saveSkill({ ...ink, base: read, files: [{ path: "components/button.md", content: "# Button\n\nFirst writer's fix.\n" }] }, "omp", false);
-  await expect(saveSkill({ ...ink, base: read, files: [{ path: "components/button.md", content: "# Button\n\nSecond writer, from the old read.\n" }] }, "omp", false)).rejects.toThrow(/changed since you read it/);
+  await saveSkill({ ...ink, base: read, files: [{ path: "components/button.md", content: "# Button\n\nFirst writer's fix.\n" }] }, "omp");
+  await expect(saveSkill({ ...ink, base: read, files: [{ path: "components/button.md", content: "# Button\n\nSecond writer, from the old read.\n" }] }, "omp")).rejects.toThrow(/changed since you read it/);
   expect(readFileSync(`${context}/styles/ink/components/button.md`, "utf8")).toContain("First writer's fix.");
 });
 
 it("warns when a DESIGN.md outgrows one skill_get answer, and not at the limit", async () => {
   const sized = (bytes: number) => { const text = design(); return text + "x".repeat(bytes - Buffer.byteLength(text) - 1) + "\n"; };
-  const at = await saveSkill({ ...ink, name: "fits", files: [{ path: "DESIGN.md", content: sized(30 * 1024) }] }, "omp", false);
+  const at = await saveSkill({ ...ink, name: "fits", files: [{ path: "DESIGN.md", content: sized(30 * 1024) }] }, "omp");
   expect(at.warnings.filter(warning => warning.includes("keep it under"))).toEqual([]);
-  const over = await saveSkill({ ...ink, name: "spills", files: [{ path: "DESIGN.md", content: sized(30 * 1024 + 1) }] }, "omp", false);
+  const over = await saveSkill({ ...ink, name: "spills", files: [{ path: "DESIGN.md", content: sized(30 * 1024 + 1) }] }, "omp");
   expect(over.warnings.filter(warning => warning.includes("keep it under"))).toHaveLength(1);
 });

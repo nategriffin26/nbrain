@@ -15,7 +15,6 @@ import YAML from "yaml";
 import { CONTEXT, ZONE } from "../config.js";
 import { CallerError } from "../errors.js";
 import { commit } from "../context/git.js";
-import { ScopeError } from "../mcp/types.js";
 
 export const KINDS = ["skill", "style"] as const;
 export type Kind = (typeof KINDS)[number];
@@ -273,7 +272,8 @@ export function pageOf(text: string, page = 0, size = 32 * 1024): { text: string
   return { text: text.slice(starts[page], starts[page + 1]), page, pages: starts.length };
 }
 
-export interface SaveFile { path: string; content?: string; base64?: string; from?: string }
+/** One supporting file: text, base64, or `bytes`, a local file its caller was allowed to read (skills/mcp.ts reads `from`). */
+export interface SaveFile { path: string; content?: string; base64?: string; bytes?: Buffer }
 export interface SaveInput { name: string; kind: Kind; description: string; body: string; default?: boolean; source?: string; base?: string; files?: SaveFile[]; remove?: string[] }
 export interface Saved { path: string; uri: string; dir: string; created: boolean; commit?: string; files: FileEntry[]; warnings: string[] }
 
@@ -291,9 +291,9 @@ async function serial<T>(key: string, work: () => Promise<T>): Promise<T> {
  * SKILL.md it read (`base`): a save never overwrites what its writer has not seen, and writers merge into the current
  * body instead of rewriting from memory (ACE measured one whole rewrite collapsing 18,282 tokens of context to 122).
  * Every save raises `metadata.revision`, so SKILL.md's digest moves even when only a supporting file (DESIGN.md, a
- * component) changed, and `base` guards the whole skill. `from` copies a file from this machine and is for `local` callers only.
+ * component) changed, and `base` guards the whole skill.
  */
-export async function saveSkill(input: SaveInput, signer: string, local: boolean): Promise<Saved> {
+export async function saveSkill(input: SaveInput, signer: string): Promise<Saved> {
   if (!NAME.test(input.name) || input.name.length > 64) throw new SkillError(`name must be 1-64 lowercase letters, digits and single hyphens; got ${JSON.stringify(input.name)}.`);
   if (!(KINDS as readonly string[]).includes(input.kind)) throw new SkillError(`kind must be ${KINDS.join(" or ")}.`);
   const path = `${OWN[input.kind]}/${input.name}`;
@@ -322,13 +322,9 @@ export async function saveSkill(input: SaveInput, signer: string, local: boolean
     for (const file of input.files ?? []) {
       const rel = safeRelative(file.path);
       if (rel === "SKILL.md") throw new SkillError("SKILL.md is written from description and body; files are its supporting files.");
-      const given = [file.content, file.base64, file.from].filter(value => value !== undefined).length;
+      const given = [file.content, file.base64, file.bytes].filter(value => value !== undefined).length;
       if (given !== 1) throw new SkillError(`${rel}: give exactly one of content (text), base64 or from (a local path).`);
-      if (file.from !== undefined) {
-        if (!local) throw new ScopeError(`${rel}: from reads a path on the brain's machine, which only a local agent may give; send the file as content or base64.`);
-        if (!isAbsolute(file.from)) throw new SkillError(`${rel}: from must be an absolute path.`);
-        writes.set(rel, await readFile(file.from).catch(() => { throw new SkillError(`${rel}: cannot read ${file.from}.`); }));
-      } else writes.set(rel, file.content !== undefined ? Buffer.from(file.content) : Buffer.from(file.base64!, "base64"));
+      writes.set(rel, file.bytes ?? (file.content !== undefined ? Buffer.from(file.content) : Buffer.from(file.base64!, "base64")));
     }
     const before = current ? await manifest(path, dir) : [];
     const removes = (input.remove ?? []).map(safeRelative);

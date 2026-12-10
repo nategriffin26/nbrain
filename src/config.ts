@@ -56,14 +56,25 @@ if (!PROFILE_ON && !ASSISTANT_MEMORY) throw new Error("BRAIN_PROFILE=off needs A
  */
 export const AGENT_PAGES = pageRoots(process.env.AGENT_PAGES ?? "");
 export function pageRoots(value: string): { owner: string; root: string }[] {
-  const roots = value.split(",").map(each => each.trim()).filter(Boolean).map(entry => {
-    const [, owner, root] = /^([a-z0-9][a-z0-9._-]*)=(\/.*)$/i.exec(entry) ?? [];
-    if (!owner || !root) throw new Error(`AGENT_PAGES: ${entry} is not agent=/absolute/root`);
-    return { owner, root: root.replace(/(.)\/+$/, "$1") };
-  });
+  const roots = agentPaths("AGENT_PAGES", value);
   const twice = roots.find((each, at) => roots.findIndex(other => other.owner === each.owner) !== at);
   if (twice) throw new Error(`AGENT_PAGES names ${twice.owner} twice; one root per agent`);
   return roots;
+}
+
+/**
+ * The folders a work agent may hand the server a path in (AGENT_FOLDERS, a comma list of agent=/absolute/folder; an agent
+ * may be named more than once). save's file and skill_save's from read only a work token's own pages and the folders named
+ * here for it (mcp/local-file.ts); a token with life or archive scope reads any path. Unset, work tokens read only their
+ * own pages.
+ */
+export const AGENT_FOLDERS = agentPaths("AGENT_FOLDERS", process.env.AGENT_FOLDERS ?? "");
+function agentPaths(setting: string, value: string): { owner: string; root: string }[] {
+  return value.split(",").map(each => each.trim()).filter(Boolean).map(entry => {
+    const [, owner, root] = /^([a-z0-9][a-z0-9._-]*)=(\/.*)$/i.exec(entry) ?? [];
+    if (!owner || !root) throw new Error(`${setting}: ${entry} is not agent=/absolute/path`);
+    return { owner, root: root.replace(/(.)\/+$/, "$1") };
+  });
 }
 
 /**

@@ -98,6 +98,7 @@ All in `$BRAIN_HOME/env`; [`env.example`](../env.example) has each one with a co
 | `BETTERLEAKS_BIN` | `betterleaks` | Pinned v1.10.0 executable; required for transcript and omp/chat redaction |
 | `SKIP_BOTS` | | Bot names whose Rakazo threads and chat turns this brain never records (comma list, case ignored, a trailing `*` matches a prefix). Already-recorded rows stay |
 | `AGENT_PAGES` | | Agents' own Markdown pages to search, as `agent=/absolute/root` pairs (comma list; write `$HOME`, not `~`). Each root is source `pages-<agent>`; a work-scope token sees only its own agent's |
+| `AGENT_FOLDERS` | | Folders a work-scope token may name in `save`'s `file` and `skill_save`'s `from`, as `agent=/absolute/folder` pairs (comma list; an agent may appear more than once). Beside its own pages it reads nothing else on the machine |
 | `NOW_ROOTS`, `NOW_DESKS` | | Where now finds repos and desks |
 | `BRAIN_NOTIFY` | | The command that sends the Sunday message |
 | `BRAIN_PROFILE`, `ASSISTANT_MEMORY` | `on`, | `off` runs the brain as records only: no brief or correct tool, curator or now.md; the Sunday message stays, without Profile changes; agents are told to read `ASSISTANT_MEMORY`, the assistant's own memory file (required when off) |

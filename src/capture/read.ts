@@ -1,7 +1,6 @@
 // Reads a URL, a pasted text or a local file into one markdown document plus a snapshot of what was fetched.
 // X posts go through the free X hydration, YouTube through the yt-dlp transcript reader, PDFs through unpdf, other pages
 // through Defuddle; a page that comes out thin (JS-rendered) is read again through the research helper's rendering fetch.
-import { readFile } from "node:fs/promises";
 import { basename, extname } from "node:path";
 import { gzipSync } from "node:zlib";
 import { Defuddle } from "defuddle/node";
@@ -130,12 +129,9 @@ export function readText(text: string, title?: string): Captured {
   return { external_id: contentId("text", body), url: null, title: title?.trim() || body.split("\n", 1)[0]!.replace(/^#+\s*/, "").slice(0, 100), body, form: "note", reader: "text" };
 }
 
-/** A file on this machine: a PDF, an HTML page, or text. */
-export async function readFileAt(path: string, title?: string): Promise<Captured> {
-  const bytes = await readFile(path).catch((error: NodeJS.ErrnoException) => {
-    throw error.code === "ENOENT" || error.code === "EISDIR" ? new CallerError(`No readable file at ${path}.`) : error;
-  });
-  const name = basename(path);
+/** A file on this machine, as its name and the bytes the caller was allowed to read (mcp/local-file.ts): a PDF, an HTML
+ *  page, or text. */
+export async function readFileBytes(name: string, bytes: Buffer, title?: string): Promise<Captured> {
   const common = { external_id: contentId("file", bytes), url: null, form: "file" as const };
   if (isPdf(bytes)) {
     const pdf = await readPdf(bytes, name.replace(/\.pdf$/i, ""));
