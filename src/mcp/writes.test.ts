@@ -81,4 +81,11 @@ describe.runIf(!!process.env.TEST_DATABASE_URL)("memory_writer's grants", () => 
     expect(await WRITE_TOOLS.private!.run(call, { id: "session:scope-work", private: false })).toMatchObject({ private: false, changed: true });
     expect((await reader.query("SELECT id FROM memory.sessions WHERE id='scope-work'")).rows).toEqual([{ id: "scope-work" }]);
   });
+  it("bug: a work token could not read back its own notes (note is a life source); a note it keeps is its own part, out of another work token's reach", async () => {
+    const kept = await WRITE_TOOLS.remember!.run({ agent: work, reader, writer, local: true }, { text: "Keeps release notes short." }) as { id: string };
+    const { rows: [item] } = await admin.query<{ source: string; agent: string | null }>("SELECT source, agent FROM memory.items WHERE id = $1", [kept.id]);
+    expect(item).toEqual({ source: "note", agent: "omp" });
+    expect(privateTarget(work, kept.id, { ...item!, thread: null }, false)).toBe(kept.id);
+    expect(() => privateTarget({ name: "scout", scopes: ["work"], signer: "scout" }, kept.id, { ...item!, thread: null }, false)).toThrow(ScopeError);
+  });
 });

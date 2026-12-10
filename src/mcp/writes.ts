@@ -11,7 +11,8 @@ import { chunkBody, sha256 } from "../memory/text.js";
 const clean = (text: unknown) => String(text ?? "").replaceAll("\u0000", "").trim();
 const writerOf = (call: Call): Pool => { if (!call.writer) throw new Error("writes are off: MEMORY_WRITER_DATABASE_URL is not set"); return call.writer; };
 
-/** One note as a new item (source note, kind note); never touches an existing row. */
+/** One note as a new item (source note, kind note); never touches an existing row. A work token's note is its own agent's
+ *  part of the record, so it can read back what it kept; a life token's is the owner's record. */
 async function remember(call: Call, args: Record<string, unknown>) {
   const writer = writerOf(call);
   const signer = call.agent.signer;
@@ -33,8 +34,8 @@ async function remember(call: Call, args: Record<string, unknown>) {
     const { rows: same } = await call.reader.query("SELECT id FROM memory.items WHERE source = 'note' AND sender = $2 AND body = $1 LIMIT 1", [text, signer]);
     if (same.length > 0) { await client.query("ROLLBACK"); return { kept: false, why: `A ${signer} note already says exactly this.`, id: same[0].id }; }
     await client.query(
-      `INSERT INTO memory.items (id, source, kind, ext_id, title, at, sender, sender_name, body, meta, hash, origin) VALUES ($1, 'note', 'note', $1, $2, $3, $4, $4, $5, $6, $7, 'note')`,
-      [id, title, at, signer, text, JSON.stringify({ by: signer, via: "memory-mcp", ...(about ? { about } : {}) }), hash]);
+      `INSERT INTO memory.items (id, source, kind, ext_id, title, at, sender, sender_name, body, meta, hash, origin, agent) VALUES ($1, 'note', 'note', $1, $2, $3, $4, $4, $5, $6, $7, 'note', $8)`,
+      [id, title, at, signer, text, JSON.stringify({ by: signer, via: "memory-mcp", ...(about ? { about } : {}) }), hash, reachOf(call.agent)?.agent ?? null]);
     for (const [index, chunk] of chunks.entries()) await client.query(
       `INSERT INTO memory.chunks (item_id, part, start_at, end_at, heading, people, context, text, embed_hash, embedding) VALUES ($1, $2, $3, $4, $5, '', '', $6, $7, $8::halfvec)`,
       [id, chunk.part, chunk.start, chunk.end, chunk.section ? `${title} — ${chunk.section}` : title, chunk.text, chunk.embed_hash, `[${vectors[index]!.join(",")}]`]);
