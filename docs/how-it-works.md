@@ -183,7 +183,7 @@ Every caller is a token: an agent name and its scopes. A tool is offered to a to
 | `sql` | archive |
 | `save`, `remember`, `correct`, `private`, `library_mark`, `skill_save` | write |
 
-- `work` reads the work profile files and now's project blocks, and searches and opens only X bookmarks, saved pages, research notes, skills, coding sessions and an older store's `wiki` from your own record, plus the part of the record marked for the agent the token is named for (its pages, chats, notes and work items). Another agent's part needs life scope: it holds what that agent knows of your life or work.
+- `work` reads the work profile files and now's project blocks, and searches and opens only X bookmarks, saved pages, research notes, skills, coding sessions and an older store's `wiki` from your own record, plus the part of the record marked for the agent the token is named for (its pages, chats, notes and work items). Another agent's part needs life scope: it holds what that agent knows of your life or work. Coding sessions run in a folder `AGENT_CLOSED` closes to the token's agent are left out of every read: search, fetch, changes, sessions and session search.
 - `life` adds `life.md`, the Life block, people and every source, including mail, texts, calendar, records, chats and notes, and private items when asked.
 - `archive` adds `sql` and `fetch` of any item.
 - `write` signs each write with the token's agent name, never a name the caller gives.

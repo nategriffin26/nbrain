@@ -275,7 +275,7 @@ export async function search(pool: Pool, input: SearchInput, now = new Date()): 
     if (person.length === 0) return { results: [], nothing_strong: true, person: [], ms: Date.now() - started, channels: {} };
     clauses.push(personSql("i", sql.add(person.map(each => each.id))));
   }
-  if (input.reach) clauses.push(reachSql("i", sql.add(input.reach.sources), sql.add(input.reach.agent)));
+  if (input.reach) clauses.push(reachSql("i", input.reach, value => sql.add(value)));
   if (input.source?.length) clauses.push(`i.source = ANY(${sql.add(input.source)})`);
   if (input.from) clauses.push(`i.at >= ${sql.add(bound(input.from, false))}`);
   if (input.to) clauses.push(`i.at < ${sql.add(bound(input.to, true))}`);

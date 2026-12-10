@@ -6,8 +6,10 @@ import { readArchivedSession } from "./archive.js";
 import { redactTexts } from "./redact.js";
 import type { SessionHarness, SessionPart } from "./types.js";
 import { clipToolResult } from "./store.js";
+import { closedPatterns } from "../mcp/types.js";
 
-export interface SessionAccess { life: boolean }
+/** `closed`: folders closed to the caller's agent (mcp/types.ts reachOf); a session run in one is not there for it. */
+export interface SessionAccess { life: boolean; closed?: readonly string[] }
 export interface SessionWindow {
   from?: string; to?: string; project?: string; directory?: string; harness?: SessionHarness; include_subagents?: boolean;
 }
@@ -43,9 +45,14 @@ function dateBound(value: string, end: boolean): Date {
 export function sessionVisible(alias: string): string {
   return `memory.session_visible(${alias}.id,${alias}.root_id,${alias}.ancestor_ids,${alias}.harness)`;
 }
+/** A session not run in a folder closed to the caller's agent (mcp/types.ts inClosed). */
+function closedSql(sql: Parameters, closed: readonly string[], alias: string): string {
+  return `NOT coalesce(${alias}.cwd, '') ILIKE ANY(${sql.add(closedPatterns(closed))})`;
+}
 function sessionFilters(sql: Parameters, input: SessionWindow, access: SessionAccess, alias = "s"): string[] {
   const where = [`NOT ${alias}.scratch`, sessionVisible(alias)];
   if (!access.life) where.push(`${alias}.scope='work'`);
+  if (access.closed?.length) where.push(closedSql(sql, access.closed, alias));
   if (input.project) where.push(`${alias}.project=${sql.add(input.project)}`);
   if (input.directory) where.push(`${alias}.cwd=${sql.add(input.directory)}`);
   if (input.harness) where.push(`${alias}.harness=${sql.add(input.harness)}`);
@@ -81,6 +88,7 @@ export async function searchSessions(pool: Pool, input: SessionSearchInput, acce
   const where = [...sessionFilters(sql, input, access, "r"), sessionVisible("s")];
   const partWhere: string[] = [];
   if (!access.life) { partWhere.push("p.scope='work'"); where.push("s.scope='work'"); }
+  if (access.closed?.length) where.push(closedSql(sql, access.closed, "s"));
   if (input.from) partWhere.push(`p.at>=${sql.add(dateBound(input.from, false))}`);
   if (input.to) partWhere.push(`p.at<${sql.add(dateBound(input.to, true))}`);
   if (input.startedBefore) where.push(`r.started<${sql.add(input.startedBefore)}`);
@@ -155,7 +163,10 @@ export async function fetchSession(pool: Pool, pointer: string, page: number | u
   const match = /^session:([^#]+)(?:#(.+))?$/.exec(pointer);
   if (!match) throw new CallerError("Expected session:<id>#<entry>.");
   const id = match[1]!, entry = match[2];
-  const { rows: [session] } = await pool.query(`SELECT s.* FROM memory.sessions s WHERE s.id=$1 AND ${sessionVisible("s")} ${access.life ? "" : "AND s.scope='work'"}`, [id]);
+  const sql = new Parameters();
+  sql.add(id);
+  const closed = access.closed?.length ? `AND ${closedSql(sql, access.closed, "s")}` : "";
+  const { rows: [session] } = await pool.query(`SELECT s.* FROM memory.sessions s WHERE s.id=$1 AND ${sessionVisible("s")} ${access.life ? "" : "AND s.scope='work'"} ${closed}`, sql.values);
   if (!session) throw new CallerError("No session is available at that pointer.");
   const transcript = await readArchivedSession(session.archive_path, session.harness, session.original_path);
   const parts = transcript.parts.filter(part => access.life || part.scope === "work");
