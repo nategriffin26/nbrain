@@ -77,7 +77,7 @@ describe.runIf(!!process.env.TEST_DATABASE_URL)("a work agent sees its own pages
     linkSync(join(home, "dot-dross", "secrets.env"), join(home, "projects", "secrets-copy"));
     symlinkSync(join(home, "helper", "MEMORY.md"), join(home, "link.md"));
     child = spawn(process.execPath, ["--import", "tsx", "src/mcp/server.ts"], {
-      env: { ...process.env, BRAIN_HOME: brain, BRAIN_LOGS: `${brain}/logs`, BRAIN_CONTEXT: `${brain}/context`, MEMORY_MCP_HOME: `${brain}/memory-mcp`, MEMORY_MCP_PORT: "8933", MEMORY_RO_DATABASE_URL: database.url, MEMORY_WRITER_DATABASE_URL: database.url, PUBLIC_URL: "", OWNER_TAILSCALE_LOGIN: "", AGENT_PAGES: `helper=${home}/helper,scout=${home}/scout`, AGENT_FOLDERS: `scout=${home}/projects`, AGENT_CLOSED: `scout=${home}/code/career*,scout=${home}/dot-dross` },
+      env: { ...process.env, BRAIN_HOME: brain, BRAIN_LOGS: `${brain}/logs`, BRAIN_CONTEXT: `${brain}/context`, MEMORY_MCP_HOME: `${brain}/memory-mcp`, MEMORY_MCP_PORT: "8933", MEMORY_RO_DATABASE_URL: database.url, MEMORY_WRITER_DATABASE_URL: database.url, PUBLIC_URL: "", OWNER_TAILSCALE_LOGIN: "", AGENT_PAGES: `helper=${home}/helper,scout=${home}/scout`, AGENT_FOLDERS: `scout=${home}/projects` },
       stdio: ["ignore", "pipe", "pipe"],
     });
     const { promise, resolve, reject } = Promise.withResolvers<void>();
@@ -210,40 +210,5 @@ describe.runIf(!!process.env.TEST_DATABASE_URL)("a work agent sees its own pages
     }
     const { rows: [{ n }] } = await pool.query("SELECT count(*)::int AS n FROM brain.events WHERE kind = 'capture' AND body LIKE $1", [`%${WORD}-key%`]);
     expect(n).toBe(0);
-  });
-
-  it("bug: a work agent read coding sessions from folders closed to it (the owner's job search, the personal agent's state); search, fetch, changes, session search and private skip them, and its other sessions and another work agent's reach are as before", async () => {
-    const SESSION = "marrowfinch";
-    const at = new Date("2026-12-02T15:00:00Z");
-    const turn = (id: string, cwd: string, body: string) => itemOfEvent({ kind: "work.turn", external_id: id, at, title: "", body: `Owner: ${body}`, url: null, data: { session: id, cwd } })!;
-    fakeModels(({ body }) => embedding(body.text!));
-    await writeItems(pool, [
-      turn("job:1", `${home}/code/Career-offer`, `rehearse the ${SESSION} interview answers`),
-      turn("state:1", `${home}/dot-dross/core/owners/one`, `the personal agent's ${SESSION} errand`),
-      turn("widget:1", `${home}/code/widget`, `ship the ${SESSION} widget`),
-      turn("careful:1", `${home}/code/careful`, `the ${SESSION} careful review`),
-    ]);
-    restoreFetch();
-    for (const [id, cwd] of [["job", `${home}/code/career`], ["widget", `${home}/code/widget`]] as const) {
-      await pool.query(`INSERT INTO memory.sessions (id, root_id, harness, original_path, archive_path, source_fingerprint, source_bytes, cwd, project, scope, prompt_count, part_count)
-        VALUES ($1, $1, 'omp', $2, $3, 'test', 0, $4, $1, 'work', 1, 1)`, [id, `/synthetic/${id}`, `/synthetic/${id}.zst`, cwd]);
-      await pool.query("INSERT INTO memory.session_parts (session_id, entry, ordinal, at, role, kind, scope, text) VALUES ($1, 'e1', 0, $2, 'user', 'prompt', 'work', $3)", [id, at, `the ${SESSION} plan in ${id}`]);
-    }
-    const open = ["omp:careful:1", "omp:widget:1"];
-    const client = await as("scout");
-    for (const exact of [false, true]) expect(found(await client.callTool({ name: "search", arguments: { query: SESSION, exact, limit: 30 } }))).toEqual(open);
-    expect(found(await client.callTool({ name: "search", arguments: { query: SESSION, source: ["omp"], limit: 30 } }))).toEqual(open);
-    for (const id of ["omp:job:1", "omp:state:1#0"]) expect(await client.callTool({ name: "fetch", arguments: { id } }), id).toMatchObject({ isError: true, content: [{ text: expect.stringContaining("Not in scout's scope") }] });
-    expect((await client.callTool({ name: "fetch", arguments: { id: "omp:widget:1" } })).structuredContent).toMatchObject({ id: "omp:widget:1", metadata: { source: "omp" } });
-    const latest = z.object({ content: z.tuple([z.object({ text: z.string() })]) }).transform(each => z.object({ threads: z.array(z.object({ latest: z.object({ id: z.string() }) })) }).parse(JSON.parse(each.content[0].text)).threads.map(thread => thread.latest.id));
-    expect(latest.parse(await client.callTool({ name: "changes", arguments: { since: "2026-12-02", source: ["omp"] } })).sort()).toEqual(open);
-    const sessions = z.object({ content: z.tuple([z.object({ text: z.string() })]) }).transform(each => z.object({ results: z.array(z.object({ id: z.string() })) }).parse(JSON.parse(each.content[0].text)).results.map(result => result.id));
-    expect(sessions.parse(await client.callTool({ name: "session_search", arguments: { query: SESSION } }))).toEqual(["session:widget"]);
-    for (const id of ["session:job", "session:job#e1"]) expect(await client.callTool({ name: "fetch", arguments: { id } }), id).toMatchObject({ isError: true, content: [{ text: "No session is available at that pointer." }] });
-    expect(await client.callTool({ name: "private", arguments: { id: "session:job" } })).toMatchObject({ isError: true });
-    expect(await client.callTool({ name: "private", arguments: { id: "omp:job:1" } })).toMatchObject({ isError: true });
-    expect((await pool.query("SELECT count(*)::int AS n FROM memory.private")).rows[0].n).toBe(0);
-    // Another work agent's reach is its own: nothing is closed to rover.
-    expect(found(await (await as("rover")).callTool({ name: "search", arguments: { query: SESSION, source: ["omp"], limit: 30 } }))).toEqual(["omp:careful:1", "omp:job:1", "omp:state:1", "omp:widget:1"]);
   });
 });

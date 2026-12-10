@@ -30,7 +30,7 @@ export async function changes(pool: Pool, input: { since: string; source?: strin
   const add = (value: unknown) => { params.push(value); return `$${params.length}`; };
   const where = ["i.at >= $1", "i.at <= $2", "i.source <> 'memory'", currentSql("i")];
   if (!input.private) where.push(visibleSql("i"));
-  if (input.reach) where.push(reachSql("i", input.reach, add));
+  if (input.reach) where.push(reachSql("i", add(input.reach.sources), add(input.reach.agent)));
   if (input.source?.length) where.push(`i.source = ANY(${add(input.source)})`);
   if (input.person) {
     const people = await resolvePerson(pool, input.person);

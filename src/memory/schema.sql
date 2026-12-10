@@ -359,7 +359,7 @@ do $$ begin
 		grant usage on sequence memory.chunks_id_seq, memory.corrections_id_seq to memory_writer;
 		grant usage on all sequences in schema brain to memory_writer;
 		grant select, insert, delete on memory.private to memory_writer;
-		grant select (id, scope, harness, cwd) on memory.sessions to memory_writer;
+		grant select (id, scope, harness) on memory.sessions to memory_writer;
 		grant select (id), update (status, status_note, status_by, status_at, updated_at) on memory.cards to memory_writer;
 		if exists (select from pg_auth_members m join pg_roles r on r.oid = m.roleid join pg_roles w on w.oid = m.member
 				where r.rolname = 'memory_reader' and w.rolname = 'memory_writer') then

@@ -94,8 +94,8 @@ async function searchScoped(agent: Agent, args: Record<string, unknown>) {
   return search(reader, { ...(args as unknown as SearchInput), ...(await scoped(agent, args.source)), limit: Math.min(Number(args.limit ?? 10), 30), trace: false });
 }
 
-/** An item's source, mark and folder, to check a token's reach before opening it. */
-const markOf = async (id: string) => (await reader.query<{ source: string; agent: string | null; cwd: string | null }>("SELECT source, agent, meta->>'cwd' AS cwd FROM memory.items WHERE id = $1", [id])).rows[0];
+/** An item's source and mark, to check a token's reach before opening it. */
+const markOf = async (id: string) => (await reader.query<{ source: string; agent: string | null }>("SELECT source, agent FROM memory.items WHERE id = $1", [id])).rows[0];
 
 /** When the given context files last changed: their last commit in the context repo, else their newest mtime. */
 async function updated(files: readonly string[]): Promise<string | undefined> {
@@ -110,7 +110,7 @@ async function updated(files: readonly string[]): Promise<string | undefined> {
 async function fetchScoped(agent: Agent, id: string, page?: number, privateItems = false) {
   if (privateItems && !has(agent, "life")) throw new ScopeError(`Not in ${agent.name}'s scope: private items need life scope.`);
   const want = id.trim();
-  if (want.startsWith("session:")) return fetchSession(reader, want, page, { life: has(agent, "life") || has(agent, "archive"), closed: reachOf(agent)?.closed ?? [] });
+  if (want.startsWith("session:")) return fetchSession(reader, want, page, { life: has(agent, "life") || has(agent, "archive") });
   if (!PROFILE_ON && ["profile", "now"].includes(want)) throw new CallerError(`The profile and now.md are retired; read ${ASSISTANT_MEMORY} instead.`);
   if (["profile", "now"].includes(want) || want.startsWith("card:")) {
     if (page !== undefined && page !== 0) throw new CallerError(`${want} has 1 page (0-based).`);
@@ -148,8 +148,8 @@ const TOOLS: Record<string, Tool> = {
     ...MCP_TOOLS.search, description: `${MCP_TOOLS.search.description} Work-scope tokens search only ${WORK_SOURCES.join(", ")} and their own agent's part (its pages, chats and work items).`,
     scopes: ["work", "life"], run: (call, args) => searchScoped(call.agent, args),
   },
-  sessions: { ...MCP_TOOLS.sessions, scopes: ["work", "life"], run: (call, args) => listSessions(reader, args as SessionWindow, { life: has(call.agent, "life"), closed: reachOf(call.agent)?.closed ?? [] }) },
-  session_search: { ...MCP_TOOLS.session_search, scopes: ["work", "life"], run: (call, args) => searchSessions(reader, args as unknown as SessionSearchInput, { life: has(call.agent, "life"), closed: reachOf(call.agent)?.closed ?? [] }) },
+  sessions: { ...MCP_TOOLS.sessions, scopes: ["work", "life"], run: (call, args) => listSessions(reader, args as SessionWindow, { life: has(call.agent, "life") }) },
+  session_search: { ...MCP_TOOLS.session_search, scopes: ["work", "life"], run: (call, args) => searchSessions(reader, args as unknown as SessionSearchInput, { life: has(call.agent, "life") }) },
   fetch: { ...MCP_TOOLS.fetch, scopes: ["work", "life", "archive"], run: (call, args) => fetchScoped(call.agent, String(args.id), args.page as number | undefined, args.private === true) },
   changes: {
     ...MCP_TOOLS.changes, scopes: ["work", "life"],

@@ -69,13 +69,6 @@ export function pageRoots(value: string): { owner: string; root: string }[] {
  * own pages.
  */
 export const AGENT_FOLDERS = agentPaths("AGENT_FOLDERS", process.env.AGENT_FOLDERS ?? "");
-/**
- * Folders closed to a work agent (AGENT_CLOSED, a comma list of agent=/absolute/folder; an agent may be named more than
- * once): its token never reads an item made there (meta.cwd, as on the omp coding sessions) or a session run there, though
- * the source is one it reads (mcp/types.ts reachOf). A folder ending in `*` closes every folder whose path starts with
- * it: `kestrel=/Users/me/Projects/career*` closes career, career-notes and anything in them. Unset, none are closed.
- */
-export const AGENT_CLOSED = agentPaths("AGENT_CLOSED", process.env.AGENT_CLOSED ?? "");
 function agentPaths(setting: string, value: string): { owner: string; root: string }[] {
   return value.split(",").map(each => each.trim()).filter(Boolean).map(entry => {
     const [, owner, root] = /^([a-z0-9][a-z0-9._-]*)=(\/.*)$/i.exec(entry) ?? [];
