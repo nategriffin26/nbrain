@@ -73,7 +73,7 @@ A token sees only the tools its scopes allow. `search` and `fetch` also answer i
 
 | Scope | Grants |
 |---|---|
-| `work` | The work profile files and now's project blocks; the record limited to X bookmarks, saved pages, research notes, skills, coding sessions and its own agent's part (its pages, chats and work items) |
+| `work` | The work profile files and now's project blocks; the record limited to X bookmarks, saved pages, research notes, skills, coding sessions and its own agent's part (its pages, chats, notes and work items) |
 | `life` | `life.md`, now's Life block, people, and every source, including mail, texts, calendar, records and chats |
 | `archive` | `sql`, and `fetch` of any item |
 | `write` | `save`, `remember`, `correct`, `private`, `library_mark`, `skill_save` |

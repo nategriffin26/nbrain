@@ -23,7 +23,7 @@ These arrive without a connector:
 
 - `chat`: conversations your own bots write into `brain.events` as `chat.turn` events. No connector for them ships here. A writer that files a turn for one of your agents (`data.agent` on the event) makes it that agent's part of the record.
 - `saved` and `research`: what the `save` tool or `nbrain save` keeps. `nbrain save … --as research` stores a research write-up as source `research`: searchable by work tokens, never carded.
-- `note`: what agents leave with `remember`, searchable at once.
+- `note`: what agents leave with `remember`, searchable at once. A note kept with a work token is that agent's part.
 - `pages-<agent>`: the Markdown pages each agent in `AGENT_PAGES` keeps about itself and you, one item per page, searchable within a minute of a change and marked as that agent's part. A rewritten page replaces its item and a deleted one is dropped, so search shows each page as it now stands. Journals (`journal/`) and hidden folders are left out: a journal is the agent's dated log of turns the record already holds, and what lasts from it moves into the pages.
 
 An item can be marked as one agent's part of the record (`memory.items.agent`): its pages, its chats, and anything else a writer files for it, such as a work agent's work items. Unmarked items are your own record.
@@ -183,7 +183,7 @@ Every caller is a token: an agent name and its scopes. A tool is offered to a to
 | `sql` | archive |
 | `save`, `remember`, `correct`, `private`, `library_mark`, `skill_save` | write |
 
-- `work` reads the work profile files and now's project blocks, and searches and opens only X bookmarks, saved pages, research notes, skills, coding sessions and an older store's `wiki` from your own record, plus the part of the record marked for the agent the token is named for (its pages, chats and work items). Another agent's part needs life scope: it holds what that agent knows of your life or work.
+- `work` reads the work profile files and now's project blocks, and searches and opens only X bookmarks, saved pages, research notes, skills, coding sessions and an older store's `wiki` from your own record, plus the part of the record marked for the agent the token is named for (its pages, chats, notes and work items). Another agent's part needs life scope: it holds what that agent knows of your life or work.
 - `life` adds `life.md`, the Life block, people and every source, including mail, texts, calendar, records, chats and notes, and private items when asked.
 - `archive` adds `sql` and `fetch` of any item.
 - `write` signs each write with the token's agent name, never a name the caller gives.
