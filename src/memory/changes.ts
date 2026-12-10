@@ -3,6 +3,7 @@ import { OWNER } from "../config.js";
 import { CallerError } from "../errors.js";
 import { cleanText, quoteOf } from "./text.js";
 import { currentSql, personSql, resolvePerson, visibleSql } from "./search.js";
+import { type Reach, reachSql } from "../mcp/types.js";
 
 /** Relative days and bare dates start at midnight in the owner's process zone, including DST changes. */
 export function parseSince(value: string, now = new Date()): Date {
@@ -22,12 +23,14 @@ export function parseSince(value: string, now = new Date()): Date {
   throw new CallerError(`Not a since date: ${value}. Use ISO, YYYY-MM-DD, a weekday, yesterday, this morning, or N days ago.`);
 }
 
-export async function changes(pool: Pool, input: { since: string; source?: string[]; person?: string; limit?: number; private?: boolean }, now = new Date()): Promise<{ since: string; counts: Record<string, number>; threads: { source: string; thread?: string; title: string; who: string; first: string; last: string; count: number; latest: { id: string; quote: string } }[] }> {
+/** What came in since a time, by thread. `reach`: only what a token that does not read every item may read (mcp/types.ts). */
+export async function changes(pool: Pool, input: { since: string; source?: string[]; reach?: Reach; person?: string; limit?: number; private?: boolean }, now = new Date()): Promise<{ since: string; counts: Record<string, number>; threads: { source: string; thread?: string; title: string; who: string; first: string; last: string; count: number; latest: { id: string; quote: string } }[] }> {
   const since = parseSince(input.since, now).toISOString();
   const params: unknown[] = [since, now];
   const add = (value: unknown) => { params.push(value); return `$${params.length}`; };
   const where = ["i.at >= $1", "i.at <= $2", "i.source <> 'memory'", currentSql("i")];
   if (!input.private) where.push(visibleSql("i"));
+  if (input.reach) where.push(reachSql("i", add(input.reach.sources), add(input.reach.agent)));
   if (input.source?.length) where.push(`i.source = ANY(${add(input.source)})`);
   if (input.person) {
     const people = await resolvePerson(pool, input.person);

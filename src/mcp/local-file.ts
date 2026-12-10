@@ -6,7 +6,7 @@ import { constants } from "node:fs";
 import { open, readFile, realpath, stat } from "node:fs/promises";
 import { AGENT_FOLDERS, AGENT_PAGES, BRAIN_HOME } from "../config.js";
 import { CallerError } from "../errors.js";
-import { type Agent, ScopeError, sourcesFor } from "./types.js";
+import { type Agent, reachOf, ScopeError } from "./types.js";
 
 type Roots = { owner: string; root: string }[];
 
@@ -15,7 +15,7 @@ type Roots = { owner: string; root: string }[];
  *  checked: the same file at the same resolved path, with no other hard link that could name a file outside. A path that
  *  does not resolve is refused like one outside, so a refusal says nothing about what is there. */
 export async function readLocalFile(agent: Agent, path: string, { pages = AGENT_PAGES, folders = AGENT_FOLDERS, home = BRAIN_HOME }: { pages?: Roots; folders?: Roots; home?: string } = {}): Promise<Buffer> {
-  if (sourcesFor(agent) === undefined) {
+  if (reachOf(agent) === undefined) {
     return readFile(path).catch((error: NodeJS.ErrnoException) => {
       throw error.code === "ENOENT" || error.code === "EISDIR" ? new CallerError(`No readable file at ${path}.`) : error;
     });

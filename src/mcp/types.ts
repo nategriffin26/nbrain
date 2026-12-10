@@ -27,12 +27,22 @@ export const isContent = (value: unknown): value is CallToolResult => typeof val
 
 export const has = (agent: Agent, scope: Scope) => agent.scopes.includes(scope);
 
-/** What a work-scope caller may search and open: X bookmarks and their articles, the research wiki and research notes,
- *  what agents saved, skills and styles, and the owner's own omp work sessions. Never texts, mail, records, calendar,
- *  bot chats or notes. */
+/** What a work-scope caller may search and open from the owner's own record: X bookmarks and their articles, the research
+ *  wiki and research notes, what agents saved, skills and styles, and the owner's own omp work sessions. Never texts, mail,
+ *  records, calendar, bot chats or notes. */
 export const WORK_SOURCES = ["x", "wiki", "saved", "research", "skill", "omp"];
 /** The source of an agent's own pages (AGENT_PAGES, memory/pages.ts). */
 export const pageSource = (agent: string) => `pages-${agent}`;
-/** Sources this agent may search or open; undefined means every source. A work-scope token adds the pages of the agent
- *  it is named for and no other agent's: another agent's pages hold what that agent knows of the owner's life. */
-export const sourcesFor = (agent: Agent) => has(agent, "life") || has(agent, "archive") ? undefined : has(agent, "work") ? [...WORK_SOURCES, pageSource(agent.name)] : [];
+
+/** What a token reads, when not every item (life or archive scope). An item marked for an agent (memory.items.agent) is that
+ *  agent's part of the record: its pages, its chats, its work items. A work-scope token reads the unmarked items of the work
+ *  sources and the part marked for the agent it is named for, never another agent's part, which holds what that agent
+ *  knows of the owner. A token with neither scope reads nothing. */
+export interface Reach { sources: readonly string[]; agent: string | null }
+export const reachOf = (agent: Agent): Reach | undefined =>
+  has(agent, "life") || has(agent, "archive") ? undefined : has(agent, "work") ? { sources: WORK_SOURCES, agent: agent.name } : { sources: [], agent: null };
+export const inReach = (reach: Reach | undefined, item: { source: string; agent: string | null }) =>
+  !reach || (item.agent === null ? reach.sources.includes(item.source) : item.agent === reach.agent);
+/** inReach in SQL, for items aliased `alias`, given placeholders holding the reach's sources (text[]) and agent. */
+export const reachSql = (alias: string, sources: string, agent: string) =>
+  `(${alias}.agent = ${agent} OR (${alias}.agent IS NULL AND ${alias}.source = ANY(${sources})))`;

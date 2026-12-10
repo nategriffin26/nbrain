@@ -31,7 +31,7 @@ export async function indexPages(pool: Pool, roots = AGENT_PAGES): Promise<numbe
     for (const file of await pageFiles(root)) {
       const path = relative(root, file);
       const [body, { mtime }] = await Promise.all([readFile(file, "utf8"), stat(file)]);
-      items.push({ id: `${source}:${path}`, source, kind: "page", ext_id: path, title: path.replace(/\.md$/, ""), at: mtime, sender: owner, body, origin: "page", meta: { owner, path } });
+      items.push({ id: `${source}:${path}`, source, kind: "page", ext_id: path, title: path.replace(/\.md$/, ""), at: mtime, sender: owner, body, origin: "page", meta: { owner, path }, agent: owner });
     }
   }
   const written = await writeItems(pool, items);

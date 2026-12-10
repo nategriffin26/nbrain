@@ -93,6 +93,10 @@ create index if not exists items_by_at on memory.items (at);
 create index if not exists items_by_event on memory.items (event_id);
 -- search's exact mode (ILIKE on body or title): a full scan of the items took ~2 s.
 create index if not exists items_exact on memory.items using gin (body gin_trgm_ops, title gin_trgm_ops);
+-- The agent whose part of the record an item is (its pages, its chats, its work items); null for the owner's own record. A
+-- work-scope token reads only its own agent's part beside the work sources (mcp/types.ts reachOf).
+alter table memory.items add column if not exists agent text;
+create index if not exists items_by_agent on memory.items (agent, updated_at) where agent is not null;
 
 -- People and organisations; handles are folded (addresses lowercased, phones +digits). self is the owner.
 -- kind: person | org | self

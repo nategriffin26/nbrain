@@ -51,8 +51,8 @@ if (!PROFILE_ON && !ASSISTANT_MEMORY) throw new Error("BRAIN_PROFILE=off needs A
 
 /**
  * Agents' own pages (AGENT_PAGES, a comma list of agent=/absolute/root): the Markdown pages each agent keeps about itself
- * and the owner, searchable as source pages-<agent> (memory/pages.ts). A work-scope token sees only the pages of the agent
- * it is named for (mcp/types.ts sourcesFor). Unset, there are none.
+ * and the owner, searchable as source pages-<agent> (memory/pages.ts) and marked as that agent's part. A work-scope token
+ * sees only the pages of the agent it is named for (mcp/types.ts reachOf). Unset, there are none.
  */
 export const AGENT_PAGES = pageRoots(process.env.AGENT_PAGES ?? "");
 export function pageRoots(value: string): { owner: string; root: string }[] {

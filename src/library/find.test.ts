@@ -70,7 +70,7 @@ it.runIf(!!process.env.TEST_DATABASE_URL)("uncarded stays within the caller's so
   const pool = await library();
   try {
     order = ["x:skipped-1", "saved:skipped", "x:skipped-2"];
-    expect((await findCards(pool, { query: "q", sources: ["saved", "omp"] })).uncarded?.map(each => each.id)).toEqual(["saved:skipped"]);
+    expect((await findCards(pool, { query: "q", reach: { sources: ["saved", "omp"], agent: "scout" } })).uncarded?.map(each => each.id)).toEqual(["saved:skipped"]);
     // a kind filter asks for cards: an item with none cannot match it
     expect(await findCards(pool, { query: "q", kind: "tool" })).not.toHaveProperty("uncarded");
     // nothing strong anywhere: no empty list
@@ -78,7 +78,7 @@ it.runIf(!!process.env.TEST_DATABASE_URL)("uncarded stays within the caller's so
     expect(await findCards(pool, { query: "q" })).not.toHaveProperty("uncarded");
     // a work-scope caller with no card source gets nothing and no search
     calls.length = 0;
-    expect(await findCards(pool, { query: "q", sources: ["omp"] })).toEqual({ cards: [], nothing_strong: true });
+    expect(await findCards(pool, { query: "q", reach: { sources: ["omp"], agent: "scout" } })).toEqual({ cards: [], nothing_strong: true });
     expect(calls).toEqual([]);
     for (let n = 1; n <= 7; n++) {
       items[`x:many-${n}`] = { source: "x", strength: "strong", carded: false };

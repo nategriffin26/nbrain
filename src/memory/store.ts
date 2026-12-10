@@ -97,6 +97,8 @@ export interface ItemInput {
   meta?: Record<string, unknown>;
   origin: "context" | "event" | "note" | "skill" | "page";
   event_id?: number | null;
+  /** The agent whose part of the record this is (memory.items.agent); absent for the owner's own record. */
+  agent?: string | null;
   /** People on the item by id; handles below resolve to more. */
   people?: { id: string; role: string }[];
   /** Handles (addresses, phones) of who sent and received it, folded; each known person becomes a role. */
@@ -135,7 +137,8 @@ export async function writeItems(pool: Pool, items: readonly ItemInput[]): Promi
   const changed: (ItemInput & { hash: string })[] = [];
   for (const raw of items) {
     const item = { ...raw, title: cleanText(raw.title), body: cleanText(raw.body) };
-    const hash = sha256(JSON.stringify([item.title, item.at.toISOString(), item.body, item.people ?? [], item.handles ?? [], item.thread_title ?? null]));
+    // the mark joins the hash only when set, so marking an item rewrites it and every unmarked item keeps its hash
+    const hash = sha256(JSON.stringify([item.title, item.at.toISOString(), item.body, item.people ?? [], item.handles ?? [], item.thread_title ?? null, ...(item.agent ? [item.agent] : [])]));
     const have = byId.get(item.id) ?? (item.ext_id ? byExt.get(`${item.source}\u0000${item.ext_id}`) : undefined);
     if ((have?.hash === hash && !item.force) || (have?.origin === "event" && item.origin === "context")) continue;
     changed.push({ ...item, id: have?.id ?? item.id, hash });
@@ -193,12 +196,12 @@ export async function writeItems(pool: Pool, items: readonly ItemInput[]): Promi
     const writes = changed.flatMap((item, index) => target.get(item.id) ? [{ item: { ...item, id: target.get(item.id)! }, roles: roles[index]! }] : []);
     const finalIds = writes.map(each => each.item.id);
     await client.query(
-      `INSERT INTO memory.items (id, source, kind, ext_id, thread, thread_title, title, at, sender, sender_name, recipients, from_me, url, body, meta, hash, origin, event_id)
-       SELECT * FROM jsonb_to_recordset($1) AS x(id text, source text, kind text, ext_id text, thread text, thread_title text, title text, at timestamptz, sender text, sender_name text, recipients jsonb, from_me boolean, url text, body text, meta jsonb, hash text, origin text, event_id bigint)
+      `INSERT INTO memory.items (id, source, kind, ext_id, thread, thread_title, title, at, sender, sender_name, recipients, from_me, url, body, meta, hash, origin, event_id, agent)
+       SELECT * FROM jsonb_to_recordset($1) AS x(id text, source text, kind text, ext_id text, thread text, thread_title text, title text, at timestamptz, sender text, sender_name text, recipients jsonb, from_me boolean, url text, body text, meta jsonb, hash text, origin text, event_id bigint, agent text)
        ON CONFLICT (id) DO UPDATE SET source = excluded.source, kind = excluded.kind, ext_id = excluded.ext_id, thread = excluded.thread, thread_title = excluded.thread_title, title = excluded.title, at = excluded.at,
          sender = excluded.sender, sender_name = excluded.sender_name, recipients = excluded.recipients, from_me = excluded.from_me, url = excluded.url, body = excluded.body, meta = excluded.meta,
-         hash = excluded.hash, origin = excluded.origin, event_id = excluded.event_id, updated_at = now()`,
-      [JSON.stringify(writes.map(({ item }) => ({ id: item.id, source: item.source, kind: item.kind, ext_id: item.ext_id ?? null, thread: item.thread ?? null, thread_title: item.thread_title ?? null, title: item.title, at: item.at.toISOString(), sender: item.sender ?? null, sender_name: item.sender_name ?? null, recipients: item.recipients ?? [], from_me: item.from_me ?? false, url: item.url ?? null, body: item.body, meta: item.meta ?? {}, hash: item.hash, origin: item.origin, event_id: item.event_id ?? null })))],
+         hash = excluded.hash, origin = excluded.origin, event_id = excluded.event_id, agent = excluded.agent, updated_at = now()`,
+      [JSON.stringify(writes.map(({ item }) => ({ id: item.id, source: item.source, kind: item.kind, ext_id: item.ext_id ?? null, thread: item.thread ?? null, thread_title: item.thread_title ?? null, title: item.title, at: item.at.toISOString(), sender: item.sender ?? null, sender_name: item.sender_name ?? null, recipients: item.recipients ?? [], from_me: item.from_me ?? false, url: item.url ?? null, body: item.body, meta: item.meta ?? {}, hash: item.hash, origin: item.origin, event_id: item.event_id ?? null, agent: item.agent ?? null })))],
     );
     await client.query("DELETE FROM memory.item_people WHERE item_id = ANY($1)", [finalIds]);
     const links = writes.flatMap(({ item, roles: on }) => on.filter(each => person.has(each.id)).map(each => ({ item_id: item.id, person_id: each.id, role: each.role })));

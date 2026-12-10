@@ -15,7 +15,7 @@ import type { Pool } from "pg";
 import * as z from "zod";
 import { BRAND, OWNER, ZONE } from "./config.js";
 import { type NowBlock, type ProfileLine, readNow, readProfile } from "./context/profile.js";
-import { type Agent, sourcesFor } from "./mcp/types.js";
+import { type Agent, reachOf } from "./mcp/types.js";
 import { search } from "./memory/search.js";
 import { complete, replyJson } from "./models.js";
 import { catalog } from "./skills/library.js";
@@ -128,7 +128,7 @@ export async function brief(agent: Agent, input: BriefInput, pool: Pool, { to }:
   const { day, blocks } = readNow(agent.scopes);
   const rest = profile.filter(line => !line.always);
   const matched = projectBlock(blocks, input.project);
-  const sources = sourcesFor(agent);
+  const reach = reachOf(agent);
   // searches get the task's opening: the local cross-encoder search had before its judge marked the explainer skill weak
   // for a 1,300-character nTop request and strong for its first 300 characters
   const query = task.length <= QUERY ? task : task.slice(0, task.lastIndexOf(" ", QUERY));
@@ -145,7 +145,7 @@ export async function brief(agent: Agent, input: BriefInput, pool: Pool, { to }:
     search(pool, { query, source: ["skill"], limit: POINTERS, ...cut }),
     // library cards come from this search too: a card search of their own judged 30 more hits and found the same cards on
     // library tasks
-    search(pool, { query, limit: 10, ...cut, ...(sources ? { source: sources.filter(source => source !== "skill") } : {}) }),
+    search(pool, { query, limit: 10, ...cut, ...(reach ? { reach: { ...reach, sources: reach.sources.filter(source => source !== "skill") } } : {}) }),
   ]);
 
   // without the pick (failed, or past its deadline) the profile keeps its own order and no other project's block shows

@@ -9,6 +9,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import * as z from "zod";
+import { itemOfEvent } from "../memory/events.js";
 import { indexPages } from "../memory/pages.js";
 import { writeItems } from "../memory/store.js";
 import { embedding, fakeModels, restoreFetch } from "../testai.js";
@@ -17,15 +18,16 @@ import { ScopeError } from "./types.js";
 import { privateTarget } from "./writes.js";
 
 // Two agents keep pages: "helper", the owner's personal agent, whose pages hold family and money, and "scout", a work
-// agent. A work-scope token named scout must find its own pages and never the helper's, nor texts, mail, records,
-// calendar, chats or notes, on every read path a work token has. Runs the production HTTP server on real Postgres.
+// agent. A work-scope token named scout must find its own pages and its own part of the record (its chats with the owner),
+// and never the helper's pages, texts, mail, records, calendar, the owner's chats or notes, nor "rover"'s part (another
+// work agent), on every read path a work token has. Runs the production HTTP server on real Postgres.
 const WORD = "quillfeather";
 const LIFE = ["imessage:family-text", "gmail:personal-mail", "record:money", "calendar:dentist", "chat:bot-turn", "note:owner-note"];
 
 describe.runIf(!!process.env.TEST_DATABASE_URL)("a work agent sees its own pages and nothing meant only for the personal agent", () => {
   let child: ChildProcess, home: string, brain: string, pool: pg.Pool;
   const url = new URL("http://127.0.0.1:8933/mcp");
-  const tokens = { scout: randomBytes(32).toString("hex"), helper: randomBytes(32).toString("hex") };
+  const tokens = { scout: randomBytes(32).toString("hex"), helper: randomBytes(32).toString("hex"), rover: randomBytes(32).toString("hex") };
   const clients: Client[] = [];
   const scout = { name: "scout", scopes: ["work" as const, "write" as const], signer: "scout" };
 
@@ -52,12 +54,16 @@ describe.runIf(!!process.env.TEST_DATABASE_URL)("a work agent sees its own pages
       { id: "chat:bot-turn", source: "chat", kind: "message", ext_id: "bot-turn", title: "", at, sender: "helper", body: `Owner: remind me about the ${WORD} anniversary dinner`, origin: "event" },
       { id: "note:owner-note", source: "note", kind: "note", ext_id: "owner-note", title: "", at, sender: "helper", body: `The owner's salary goes into the ${WORD} account.`, origin: "note" },
       { id: "x:bookmark", source: "x", kind: "post", ext_id: "bookmark", title: "", at, sender: "@someone", body: `A thread on ${WORD} retrieval for agents.`, origin: "event" },
+      // chat turns the writer filed for each work agent (data.agent): each is that agent's part
+      itemOfEvent({ kind: "chat.turn", external_id: "turn:scout-1", at, title: "Scout", body: `Owner: plan the ${WORD} release\n\nScout: on it`, url: null, data: { bot: "Scout", threadId: "scout-thread", agent: "scout" } })!,
+      itemOfEvent({ kind: "chat.turn", external_id: "turn:rover-1", at, title: "Rover", body: `Owner: the ${WORD} customer escalation\n\nRover: noted`, url: null, data: { bot: "Rover", threadId: "rover-thread", agent: "rover" } })!,
     ]);
     restoreFetch();
     const sha = (token: string) => createHash("sha256").update(token).digest("hex");
     writeFileSync(`${brain}/memory-mcp/tokens.json`, JSON.stringify({ tokens: [
       { agent: "scout", sha256: sha(tokens.scout), scopes: ["work", "write"] },
       { agent: "helper", sha256: sha(tokens.helper), scopes: ["work", "life"] },
+      { agent: "rover", sha256: sha(tokens.rover), scopes: ["work"] },
     ] }));
     writeFileSync(`${home}/notes.md`, "# Notes\n\nAn ordinary file outside the work agent's folders.\n");
     // the work agent's named folder, and files outside it that its shell cannot read: the personal agent's other folders,
@@ -106,14 +112,16 @@ describe.runIf(!!process.env.TEST_DATABASE_URL)("a work agent sees its own pages
   it("control: the personal agent (life scope) finds every fixture, so a work search that finds none of them proves the scope", async () => {
     const helper = await as("helper");
     const hits = found(await helper.callTool({ name: "search", arguments: { query: WORD, limit: 30 } }));
-    expect(hits).toEqual(expect.arrayContaining(["pages-helper:MEMORY.md", "pages-helper:pages/topics/money-and-home.md", "pages-scout:MEMORY.md", ...LIFE, "x:bookmark"]));
+    expect(hits).toEqual(expect.arrayContaining(["pages-helper:MEMORY.md", "pages-helper:pages/topics/money-and-home.md", "pages-scout:MEMORY.md", ...LIFE, "x:bookmark", "chat:turn:scout-1", "chat:turn:rover-1"]));
   });
 
-  it("bug: a work agent's search would show the personal agent's pages, family texts, personal mail or money; it finds only its own page and work sources", async () => {
+  it("bug: a work agent's search would show the personal agent's pages, family texts, personal mail or money, or another work agent's part, and missed its own chats; it finds only its own part and work sources", async () => {
     const client = await as("scout");
     for (const exact of [false, true]) {
-      expect(found(await client.callTool({ name: "search", arguments: { query: WORD, exact, limit: 30 } }))).toEqual(["pages-scout:MEMORY.md", "x:bookmark"]);
+      expect(found(await client.callTool({ name: "search", arguments: { query: WORD, exact, limit: 30 } }))).toEqual(["chat:turn:scout-1", "pages-scout:MEMORY.md", "x:bookmark"]);
     }
+    expect(found(await client.callTool({ name: "search", arguments: { query: WORD, source: ["chat"] } }))).toEqual(["chat:turn:scout-1"]);
+    expect(found(await (await as("rover")).callTool({ name: "search", arguments: { query: WORD, source: ["chat"] } }))).toEqual(["chat:turn:rover-1"]);
     for (const source of [["pages-helper"], ["imessage"], ["gmail"], ["record"]]) {
       const refused = await client.callTool({ name: "search", arguments: { query: WORD, source } });
       expect(refused).toMatchObject({ isError: true, content: [{ text: expect.stringContaining(`Not in scout's scope: source ${source[0]}`) }] });
@@ -122,7 +130,7 @@ describe.runIf(!!process.env.TEST_DATABASE_URL)("a work agent sees its own pages
 
   it("bug: a work agent could open the personal agent's page or a life item by id; fetch refuses every one and opens its own page", async () => {
     const client = await as("scout");
-    for (const id of ["pages-helper:MEMORY.md", "pages-helper:pages/topics/money-and-home.md#0", ...LIFE]) {
+    for (const id of ["pages-helper:MEMORY.md", "pages-helper:pages/topics/money-and-home.md#0", ...LIFE, "chat:turn:rover-1"]) {
       const result = await client.callTool({ name: "fetch", arguments: { id } });
       expect(result).toMatchObject({ isError: true, content: [{ text: expect.stringContaining("Not in scout's scope") }] });
       expect(JSON.stringify(result)).not.toContain(WORD);
@@ -130,14 +138,16 @@ describe.runIf(!!process.env.TEST_DATABASE_URL)("a work agent sees its own pages
     const own = await client.callTool({ name: "fetch", arguments: { id: "pages-scout:MEMORY.md" } });
     expect(own.isError).not.toBe(true);
     expect(own.structuredContent).toMatchObject({ id: "pages-scout:MEMORY.md", metadata: { source: "pages-scout", kind: "page" } });
+    const chat = await client.callTool({ name: "fetch", arguments: { id: "chat:turn:scout-1" } });
+    expect(chat.structuredContent).toMatchObject({ id: "chat:turn:scout-1", metadata: { source: "chat" } });
   });
 
   it("bug: changes would list what came in on the personal agent's pages or in life sources; it counts only the work agent's own", async () => {
     const client = await as("scout");
     const result = await client.callTool({ name: "changes", arguments: { since: "2000-01-01" } });
     const { counts, threads } = z.object({ content: z.tuple([z.object({ text: z.string() })]) }).transform(each => z.object({ counts: z.record(z.string(), z.number()), threads: z.array(z.object({ latest: z.object({ id: z.string() }) })) }).parse(JSON.parse(each.content[0].text))).parse(result);
-    expect(counts).toEqual({ "pages-scout": 1, x: 1 });
-    expect(threads.map(thread => thread.latest.id).sort()).toEqual(["pages-scout:MEMORY.md", "x:bookmark"]);
+    expect(counts).toEqual({ chat: 1, "pages-scout": 1, x: 1 });
+    expect(threads.map(thread => thread.latest.id).sort()).toEqual(["chat:turn:scout-1", "pages-scout:MEMORY.md", "x:bookmark"]);
     const refused = await client.callTool({ name: "changes", arguments: { since: "2000-01-01", source: ["pages-helper"] } });
     expect(refused.isError).toBe(true);
   });
@@ -148,8 +158,9 @@ describe.runIf(!!process.env.TEST_DATABASE_URL)("a work agent sees its own pages
     expect(names).toEqual(expect.arrayContaining(["search", "fetch", "changes"]));
     expect(names).not.toContain("sql");
     expect(names).not.toContain("person");
-    expect(() => privateTarget(scout, "pages-helper:MEMORY.md", { source: "pages-helper", thread: null }, false)).toThrow(ScopeError);
-    expect(privateTarget(scout, "pages-scout:MEMORY.md", { source: "pages-scout", thread: null }, false)).toBe("pages-scout:MEMORY.md");
+    expect(() => privateTarget(scout, "pages-helper:MEMORY.md", { source: "pages-helper", thread: null, agent: "helper" }, false)).toThrow(ScopeError);
+    expect(() => privateTarget(scout, "chat:turn:rover-1", { source: "chat", thread: "rover-thread", agent: "rover" }, false)).toThrow(ScopeError);
+    expect(privateTarget(scout, "pages-scout:MEMORY.md", { source: "pages-scout", thread: null, agent: "scout" }, false)).toBe("pages-scout:MEMORY.md");
   });
 
   it("bug: a local work agent could copy the personal agent's page into its own reach through save's file or skill_save's from; every way to name that page is refused, its own pages and its folder's files are not", async () => {

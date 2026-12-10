@@ -4,7 +4,7 @@
 import { randomBytes } from "node:crypto";
 import type { Pool } from "pg";
 import { MCP_TOOLS } from "./contract.js";
-import { type Agent, type Call, has, ScopeError, sourcesFor, type Tool } from "./types.js";
+import { type Agent, type Call, has, inReach, reachOf, ScopeError, type Tool } from "./types.js";
 import { embed } from "../memory/store.js";
 import { chunkBody, sha256 } from "../memory/text.js";
 
@@ -63,9 +63,8 @@ async function correct(call: Call, args: Record<string, unknown>) {
 
 /** What `private` stores for an item: the item, or its whole thread as thread:<source>:<thread>. An item this token may not
  *  open is refused exactly like one that does not exist, so a refusal says nothing about what is there. */
-export function privateTarget(agent: Agent, id: string, item: { source: string; thread: string | null } | undefined, thread: boolean): string {
-  const allowed = sourcesFor(agent);
-  if (!item || (allowed && !allowed.includes(item.source))) throw new ScopeError(`Nothing ${agent.name} may open has id ${id}.`);
+export function privateTarget(agent: Agent, id: string, item: { source: string; thread: string | null; agent?: string | null } | undefined, thread: boolean): string {
+  if (!item || !inReach(reachOf(agent), { source: item.source, agent: item.agent ?? null })) throw new ScopeError(`Nothing ${agent.name} may open has id ${id}.`);
   if (!thread) return id;
   if (!item.thread) throw new ScopeError(`${id} is not in a thread; mark the item itself (leave thread out).`);
   return `thread:${item.source}:${item.thread}`;
@@ -89,7 +88,7 @@ async function markPrivate(call: Call, args: Record<string, unknown>) {
     return { target: id, private: true, changed: rowCount !== 0, next: "Hidden from session listing, search, fetch and SQL." };
   }
   const id = clean(args.id).replace(/#\d+$/, "");
-  const { rows: [item] } = await call.reader.query<{ source: string; thread: string | null }>("SELECT source, thread FROM memory.items WHERE id = $1", [id]);
+  const { rows: [item] } = await call.reader.query<{ source: string; thread: string | null; agent: string | null }>("SELECT source, thread, agent FROM memory.items WHERE id = $1", [id]);
   const target = privateTarget(call.agent, id, item, args.thread === true);
   if (args.private === false) {
     const { rowCount } = await writer.query("DELETE FROM memory.private WHERE target = $1", [target]);

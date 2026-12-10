@@ -93,7 +93,7 @@ function systemPrompt(projects: readonly string[]): string {
   ].join("\n\n");
 }
 
-export interface ItemRow { id: string; source: string; kind: string; ext_id: string | null; thread: string | null; thread_title: string | null; title: string; at: Date; sender: string | null; sender_name: string | null; recipients: string[] | null; from_me: boolean | null; url: string | null; body: string; meta: Record<string, unknown>; origin: ItemInput["origin"]; event_id: string | null }
+export interface ItemRow { id: string; source: string; kind: string; ext_id: string | null; thread: string | null; thread_title: string | null; title: string; at: Date; sender: string | null; sender_name: string | null; recipients: string[] | null; from_me: boolean | null; url: string | null; body: string; meta: Record<string, unknown>; origin: ItemInput["origin"]; event_id: string | null; agent: string | null }
 export interface Setup { system: string; projects: string[]; tags: string[]; model: string }
 
 export async function triageSetup(pool: Pool): Promise<Setup> {
@@ -168,7 +168,7 @@ async function writeRow(pool: Pool, row: ItemRow, meta: Record<string, unknown>,
   await writeItems(pool, [{
     id: row.id, source: row.source, kind: row.kind, ext_id: row.ext_id, thread: row.thread, thread_title: row.thread_title, title: row.title, at: row.at, sender: row.sender,
     sender_name: row.sender_name, recipients: row.recipients ?? [], from_me: row.from_me ?? false, url: row.url, body: row.body, meta, origin: row.origin,
-    event_id: row.event_id === null ? null : Number(row.event_id), contexts, force: true,
+    event_id: row.event_id === null ? null : Number(row.event_id), agent: row.agent, contexts, force: true,
   }]);
 }
 
@@ -190,7 +190,7 @@ export async function correctCard(pool: Pool, id: string, fields: { what?: strin
   await writeRow(pool, old, old.meta, contexts);
 }
 
-const ITEM_COLUMNS = "i.id, i.source, i.kind, i.ext_id, i.thread, i.thread_title, i.title, i.at, i.sender, i.sender_name, i.recipients, i.from_me, i.url, i.body, i.meta, i.origin, i.event_id";
+const ITEM_COLUMNS = "i.id, i.source, i.kind, i.ext_id, i.thread, i.thread_title, i.title, i.at, i.sender, i.sender_name, i.recipients, i.from_me, i.url, i.body, i.meta, i.origin, i.event_id, i.agent";
 
 /** Bookmarks and saved pages not yet read at their current version, newest first; private ones never. */
 export async function pendingItems(pool: Pool, limit: number): Promise<ItemRow[]> {
@@ -243,16 +243,16 @@ export async function readCard(pool: Pool, id: string): Promise<Omit<Card, "stre
  *  still look for. A kind, status or project filter asks for cards, which an item with none can never match, so it adds none. */
 export async function findCards(pool: Pool, input: FindCards): Promise<FoundCards> {
   const limit = Math.min(20, Math.max(1, Math.round(input.limit ?? 8)));
-  const sources = CARD_SOURCES.filter(source => input.sources === undefined || input.sources.includes(source));
+  const sources = CARD_SOURCES.filter(source => input.reach === undefined || input.reach.sources.includes(source));
   if (sources.length === 0) return { cards: [], nothing_strong: true };
   const filters = { ...(input.kind ? { kind: input.kind } : {}), ...(input.status ? { status: input.status } : {}), ...(input.project ? { project: input.project } : {}) };
-  const found = await search(pool, { query: input.query, source: sources, limit, ...(input.to ? { to: input.to } : {}), cards: filters });
+  const found = await search(pool, { query: input.query, source: sources, limit, ...(input.reach ? { reach: input.reach } : {}), ...(input.to ? { to: input.to } : {}), cards: filters });
   const { rows } = await pool.query<CardRow>(`${CARD_SELECT} WHERE c.item_id = ANY($1) AND ${visibleSql("i")}`, [found.results.map(result => result.id)]);
   const byItem = new Map(rows.map(row => [row.item_id, cardOf(row)]));
   const cards = found.results.flatMap(result => byItem.has(result.id) ? [{ ...byItem.get(result.id)!, strength: result.strength }] : []);
   if (cards.some(card => card.strength === "strong")) return { cards };
   // strength is relative to the result set, so a card weak under the card filter can be strong here: drop every item that has one
-  const raw = Object.keys(filters).length > 0 ? [] : (await search(pool, { query: input.query, source: sources, limit: UNCARDED_LIMIT * 2, ...(input.to ? { to: input.to } : {}) })).results.filter(result => result.strength === "strong");
+  const raw = Object.keys(filters).length > 0 ? [] : (await search(pool, { query: input.query, source: sources, limit: UNCARDED_LIMIT * 2, ...(input.reach ? { reach: input.reach } : {}), ...(input.to ? { to: input.to } : {}) })).results.filter(result => result.strength === "strong");
   const { rows: carded } = await pool.query<{ item_id: string }>("SELECT item_id FROM memory.cards WHERE item_id = ANY($1)", [raw.map(result => result.id)]);
   const hasCard = new Set(carded.map(row => row.item_id));
   const uncarded = raw.filter(result => !hasCard.has(result.id)).slice(0, UNCARDED_LIMIT);

@@ -40,7 +40,7 @@ import { NOW_FILE, profileFiles, readNow } from "../context/profile.js";
 import { readCard } from "../library/cards.js";
 import { LIBRARY_TOOLS } from "../library/mcp.js";
 import { MCP_TOOLS } from "./contract.js";
-import { type Agent, type Call, has, isContent, ScopeError, sourcesFor, type Tool, WORK_SOURCES } from "./types.js";
+import { type Agent, type Call, has, inReach, isContent, type Reach, reachOf, ScopeError, type Tool, WORK_SOURCES } from "./types.js";
 import { createAuth, requestCaller } from "./auth.js";
 import { WRITE_TOOLS } from "./writes.js";
 import { changes } from "../memory/changes.js";
@@ -74,20 +74,28 @@ const auth = createAuth({ home: HOME });
 
 // ---------- the record ----------
 
-function scopedSources(agent: Agent, asked: unknown) {
-  const allowed = sourcesFor(agent);
-  const wanted = Array.isArray(asked) && asked.length ? asked.map(String) : undefined;
-  if (!allowed) return wanted;
-  const refused = (wanted ?? []).filter(source => !allowed.includes(source));
-  if (refused.length) throw new ScopeError(`Not in ${agent.name}'s scope: source ${refused.join(", ")}. This token (scopes: ${agent.scopes.join(", ")}) may search only ${allowed.join(", ")}; texts, mail, records, calendar and chats need life scope.`);
-  return wanted ?? allowed;
+/** What a search or changes call reads: the token's reach and the sources it named. A named source its reach cannot hold,
+ *  neither a work source nor one in its own agent's part, is refused, so the caller learns why instead of finding nothing. */
+async function scoped(agent: Agent, asked: unknown): Promise<{ reach?: Reach; source?: string[] }> {
+  const reach = reachOf(agent);
+  const source = Array.isArray(asked) && asked.length ? asked.map(String) : undefined;
+  if (!reach) return source ? { source } : {};
+  const outside = (source ?? []).filter(each => !reach.sources.includes(each));
+  if (outside.length) {
+    const part = reach.agent === null ? [] : (await reader.query<{ source: string }>("SELECT DISTINCT source FROM memory.items WHERE agent = $1", [reach.agent])).rows.map(row => row.source);
+    const refused = outside.filter(each => !part.includes(each));
+    if (refused.length) throw new ScopeError(`Not in ${agent.name}'s scope: source ${refused.join(", ")}. This token (scopes: ${agent.scopes.join(", ")}) may search only ${reach.sources.join(", ")}${part.length ? ` and its own agent's ${part.join(", ")}` : ""}; the rest of the record needs life scope.`);
+  }
+  return { reach, ...(source ? { source } : {}) };
 }
 
-function searchScoped(agent: Agent, args: Record<string, unknown>) {
+async function searchScoped(agent: Agent, args: Record<string, unknown>) {
   if (args.private === true && !has(agent, "life")) throw new ScopeError(`Not in ${agent.name}'s scope: private items need life scope.`);
-  const source = scopedSources(agent, args.source);
-  return search(reader, { ...(args as unknown as SearchInput), ...(source ? { source } : {}), limit: Math.min(Number(args.limit ?? 10), 30), trace: false });
+  return search(reader, { ...(args as unknown as SearchInput), ...(await scoped(agent, args.source)), limit: Math.min(Number(args.limit ?? 10), 30), trace: false });
 }
+
+/** An item's source and mark, to check a token's reach before opening it. */
+const markOf = async (id: string) => (await reader.query<{ source: string; agent: string | null }>("SELECT source, agent FROM memory.items WHERE id = $1", [id])).rows[0];
 
 /** When the given context files last changed: their last commit in the context repo, else their newest mtime. */
 async function updated(files: readonly string[]): Promise<string | undefined> {
@@ -116,17 +124,17 @@ async function fetchScoped(agent: Agent, id: string, page?: number, privateItems
     const text = [`# Now${day ? ` · ${day}` : ""}`, ...blocks.map(block => [`## ${block.name}`, ...block.lines].join("\n"))].join("\n\n");
     return { id: "now", title: `What is going on now${day ? ` (${day})` : ""}`, text, updated: await updated([NOW_FILE]), metadata: { ...(day ? { day } : {}), blocks: blocks.map(block => block.name) } };
   }
-  const allowed = sourcesFor(agent);
+  const reach = reachOf(agent);
   if (want.startsWith("card:")) {
     const card = await readCard(reader, want);
-    if (!card || (allowed && !allowed.includes(card.source))) throw new CallerError(`No card ${agent.name} may open has id ${want}.`);
+    if (!card || (reach && !inReach(reach, await markOf(card.item_id) ?? { source: card.source, agent: null }))) throw new CallerError(`No card ${agent.name} may open has id ${want}.`);
     const text = [card.what, `Why: ${card.why}`, card.craft ? `Craft: ${card.craft}` : "", card.projects.length ? `Projects: ${card.projects.join(", ")}` : "", `Status: ${card.status}${card.status_note ? ` (${card.status_note})` : ""}`].filter(Boolean).join("\n");
     return { ...card, text, metadata: { kind: card.kind, status: card.status, source: card.source, item: card.item_id } };
   }
-  if (allowed) {
+  if (reach) {
     const itemId = want.replace(/#\d+$/, "");
-    const { rows: [item] } = await reader.query("SELECT source FROM memory.items WHERE id = $1", [itemId]);
-    if (item && !allowed.includes(item.source)) throw new ScopeError(`Not in ${agent.name}'s scope: ${itemId} is ${item.source}; this token may open only ${allowed.join(", ")}.`);
+    const item = await markOf(itemId);
+    if (item && !inReach(reach, item)) throw new ScopeError(`Not in ${agent.name}'s scope: ${itemId} is ${item.source}; this token may open only ${reach.sources.join(", ")} and its own agent's part.`);
   }
   const item = await read(reader, want, page, { private: privateItems, life: has(agent, "life") });
   return { ...item, metadata: { source: item.source, kind: item.kind, date: item.date } };
@@ -137,7 +145,7 @@ async function fetchScoped(agent: Agent, id: string, page?: number, privateItems
 const TOOLS: Record<string, Tool> = {
   brief: { ...MCP_TOOLS.brief, scopes: ["work", "life"], run: (call, args) => brief(call.agent, args as unknown as BriefInput, reader) },
   search: {
-    ...MCP_TOOLS.search, description: `${MCP_TOOLS.search.description} Work-scope tokens search only ${WORK_SOURCES.join(", ")} and their own agent's pages.`,
+    ...MCP_TOOLS.search, description: `${MCP_TOOLS.search.description} Work-scope tokens search only ${WORK_SOURCES.join(", ")} and their own agent's part (its pages, chats and work items).`,
     scopes: ["work", "life"], run: (call, args) => searchScoped(call.agent, args),
   },
   sessions: { ...MCP_TOOLS.sessions, scopes: ["work", "life"], run: (call, args) => listSessions(reader, args as SessionWindow, { life: has(call.agent, "life") }) },
@@ -145,10 +153,7 @@ const TOOLS: Record<string, Tool> = {
   fetch: { ...MCP_TOOLS.fetch, scopes: ["work", "life", "archive"], run: (call, args) => fetchScoped(call.agent, String(args.id), args.page as number | undefined, args.private === true) },
   changes: {
     ...MCP_TOOLS.changes, scopes: ["work", "life"],
-    run: (call, args) => {
-      const source = scopedSources(call.agent, args.source);
-      return changes(reader, { since: String(args.since), ...(source ? { source } : {}), ...(args.person ? { person: String(args.person) } : {}), ...(args.limit ? { limit: Number(args.limit) } : {}) });
-    },
+    run: async (call, args) => changes(reader, { since: String(args.since), ...(await scoped(call.agent, args.source)), ...(args.person ? { person: String(args.person) } : {}), ...(args.limit ? { limit: Number(args.limit) } : {}) }),
   },
   sql: { ...MCP_TOOLS.sql, scopes: ["archive"], run: (_call, args) => query(reader, String(args.sql)) },
   person: {

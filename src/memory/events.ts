@@ -16,13 +16,14 @@ const BATCH = 32;
 const CURSOR = "memory.events";
 const OVERLAP = 100;
 
-/** The raw thing an event carries, as a memory item. `id` is the event row's, absent for a thing read straight from its source (the backfill). */
+/** The raw thing an event carries, as a memory item. `id` is the event row's, absent for a thing read straight from its source (the backfill).
+ *  An event a writer files for an agent (data.agent: a chat turn with that agent's bot, a capture sent to it) is that agent's part. */
 export function itemOfEvent(event: Pick<NewEvent, "kind" | "at" | "title" | "body" | "url" | "data"> & { id?: number; external_id: string | null }): ItemInput | undefined {
   const data = (event.data ?? {}) as Record<string, unknown>;
   const text = (value: unknown) => (typeof value === "string" && value !== "" ? value : null);
   const list = (value: unknown) => (Array.isArray(value) ? value.filter((each): each is string => typeof each === "string") : []);
   const body = cleanText(event.body ?? "").replace(/\r/g, "").replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
-  const base = { ext_id: event.external_id, title: event.title ?? "", at: new Date(event.at), url: event.url, body, meta: { kind: event.kind, ...data }, origin: "event" as const, event_id: event.id };
+  const base = { ext_id: event.external_id, title: event.title ?? "", at: new Date(event.at), url: event.url, body, meta: { kind: event.kind, ...data }, origin: "event" as const, event_id: event.id, agent: text(data.agent) };
   switch (event.kind) {
     case "mail.received":
     case "mail.sent": {

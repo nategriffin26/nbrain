@@ -2,6 +2,7 @@
 // memory.cards (schema.sql); library/cards.ts writes and finds them.
 import type { CARD_KINDS, CARD_STATUSES } from "../mcp/contract.js";
 import type { Result } from "../memory/search.js";
+import type { Reach } from "../mcp/types.js";
 
 export type CardKind = (typeof CARD_KINDS)[number];
 export type CardStatus = (typeof CARD_STATUSES)[number];
@@ -28,8 +29,8 @@ export interface Card {
   strength: "strong" | "weak";
 }
 
-/** `sources`: the caller's scope (undefined: every source). Private items never come back. `to`: only items dated before
- *  it (the brief's A/B cuts the record at a past task's start); not a tool input. */
-export interface FindCards { query: string; kind?: CardKind; status?: CardStatus; project?: string; limit?: number; sources?: string[]; to?: string }
+/** `reach`: what the caller may read (mcp/types.ts; undefined: every item). Private items never come back. `to`: only items
+ *  dated before it (the brief's A/B cuts the record at a past task's start); not a tool input. */
+export interface FindCards { query: string; kind?: CardKind; status?: CardStatus; project?: string; limit?: number; reach?: Reach; to?: string }
 /** `uncarded`: with no strong card, the strong raw search matches among bookmarks and saves that have no card (search's Result, fetchable by id). */
 export interface FoundCards { cards: Card[]; nothing_strong?: true; uncarded?: Result[] }

@@ -19,14 +19,16 @@ import { CallerError } from "../errors.js";
 import { runModel, workersAiSet } from "../workers-ai.js";
 import { embed } from "./store.js";
 import { cleanText, type DateMention, dateMention, fold, foldHandle, quoteOf, queryWords } from "./text.js";
+import { type Reach, reachSql } from "../mcp/types.js";
 
 /** `judge: false` skips the judge; search keeps it (on the recall eval it found 124 of 172 against 120 without, where
  *  101 answerable questions got nothing strong).
  *  `trace` returns each stage's items (the eval, src/eval/recall.ts, says where a miss was lost). `private` lets in what
  *  the owner marked private (memory.private), left out otherwise. `cards`: only items with a library card that matches
  *  (memory.cards; project matches any of the card's projects). `exact`: the query word for word (case-insensitive) in an
- *  item's text or title, newest first, every match strong. */
-export interface SearchInput { query: string; person?: string; source?: string[]; from?: string; to?: string; limit?: number; judge?: boolean; trace?: boolean; private?: boolean; exact?: boolean; cards?: { kind?: string; status?: string; project?: string } }
+ *  item's text or title, newest first, every match strong. `reach`: only what a token that does not read every item may
+ *  read (mcp/types.ts); `source` narrows within it. */
+export interface SearchInput { query: string; person?: string; source?: string[]; reach?: Reach; from?: string; to?: string; limit?: number; judge?: boolean; trace?: boolean; private?: boolean; exact?: boolean; cards?: { kind?: string; status?: string; project?: string } }
 /** `record`: what a record read from the item (type, when, status, ref), which search found it by. `strength`: strong when
  *  the judge says it answers the query, weak when it only shares words or meaning. `folded`: the
  *  look-alikes folded into it (one order's mails, one thread's messages), oldest first, so the sequence that makes one
@@ -273,6 +275,7 @@ export async function search(pool: Pool, input: SearchInput, now = new Date()): 
     if (person.length === 0) return { results: [], nothing_strong: true, person: [], ms: Date.now() - started, channels: {} };
     clauses.push(personSql("i", sql.add(person.map(each => each.id))));
   }
+  if (input.reach) clauses.push(reachSql("i", sql.add(input.reach.sources), sql.add(input.reach.agent)));
   if (input.source?.length) clauses.push(`i.source = ANY(${sql.add(input.source)})`);
   if (input.from) clauses.push(`i.at >= ${sql.add(bound(input.from, false))}`);
   if (input.to) clauses.push(`i.at < ${sql.add(bound(input.to, true))}`);

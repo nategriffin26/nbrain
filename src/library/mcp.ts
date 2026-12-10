@@ -1,9 +1,9 @@
-// The library's tools: library finds cards for a plain description within the caller's sources; library_mark records
+// The library's tools: library finds cards for a plain description within the caller's reach; library_mark records
 // what came of using one (memory_writer may set only a card's status columns).
 import type * as z from "zod";
 import { CallerError } from "../errors.js";
 import { MCP_TOOLS } from "../mcp/contract.js";
-import { type Call, sourcesFor, type Tool } from "../mcp/types.js";
+import { type Call, reachOf, type Tool } from "../mcp/types.js";
 import { findCards } from "./cards.js";
 import type { CardKind, CardStatus } from "./types.js";
 
@@ -14,8 +14,8 @@ export const LIBRARY_TOOLS: Record<string, Tool> = {
     scopes: ["work", "life"],
     run: (call: Call, args) => {
       const { query, kind, project, status, limit } = args as { query: string; kind?: CardKind; project?: string; status?: CardStatus; limit?: number };
-      const sources = sourcesFor(call.agent);
-      return findCards(call.reader, { query, ...(kind ? { kind } : {}), ...(project ? { project } : {}), ...(status ? { status } : {}), ...(limit ? { limit } : {}), ...(sources ? { sources } : {}) });
+      const reach = reachOf(call.agent);
+      return findCards(call.reader, { query, ...(kind ? { kind } : {}), ...(project ? { project } : {}), ...(status ? { status } : {}), ...(limit ? { limit } : {}), ...(reach ? { reach } : {}) });
     },
   },
   library_mark: {
