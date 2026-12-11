@@ -69,7 +69,7 @@ async function markUnread(pool: Pool): Promise<void> {
     `INSERT INTO memory.extracted (item_id, hash, state)
      SELECT i.id, i.hash, CASE WHEN EXISTS (SELECT 1 FROM memory.records r WHERE r.item_id = i.id AND r.extractor NOT LIKE 'extraction:%') THEN 'context' ELSE 'skipped' END
      FROM memory.items i LEFT JOIN memory.extracted e ON e.item_id = i.id
-     WHERE (e.item_id IS NULL OR e.hash <> i.hash)
+     WHERE i.source <> 'calendar' AND (e.item_id IS NULL OR e.hash <> i.hash)
        AND (NOT (i.source = ANY($1) AND length(i.body) >= 12 AND NOT coalesce(i.meta->'labels' ?| $3::text[], false) AND i.title || ' ' || left(i.body, 4000) ~* $2) OR EXISTS (SELECT 1 FROM memory.records r WHERE r.item_id = i.id AND r.extractor NOT LIKE 'extraction:%'))
      ON CONFLICT (item_id) DO UPDATE SET hash = excluded.hash, state = excluded.state, at = now()`,
     [READ_SOURCES, WORTH_READING, ["CATEGORY_PROMOTIONS", "CATEGORY_SOCIAL", "CATEGORY_FORUMS"]],
@@ -79,16 +79,22 @@ async function markUnread(pool: Pool): Promise<void> {
 /** Calendar events are appointments as they stand. */
 async function calendarRecords(pool: Pool): Promise<void> {
   await pool.query(
-    `INSERT INTO memory.records (id, item_id, type, title, start_at, end_at, status, at, extractor, fields)
-     SELECT 'rec:' || i.id, i.id, 'appointment', i.title, i.at, nullif(coalesce(i.meta->>'endAt', i.meta->>'end'), '')::timestamptz, 'scheduled', i.at, 'extraction:calendar',
-       jsonb_build_object('location', i.meta->>'location', 'all_day', i.meta->'allDay')
-     FROM memory.items i LEFT JOIN memory.extracted e ON e.item_id = i.id
-     WHERE i.source = 'calendar' AND (e.item_id IS NULL OR e.hash <> i.hash) AND NOT EXISTS (SELECT 1 FROM memory.records r WHERE r.item_id = i.id AND r.extractor NOT LIKE 'extraction:%')
-     ON CONFLICT (id) DO UPDATE SET title = excluded.title, start_at = excluded.start_at, end_at = excluded.end_at, at = excluded.at, fields = excluded.fields`,
-  );
-  await pool.query(
-    `INSERT INTO memory.extracted (item_id, hash, state) SELECT i.id, i.hash, 'read' FROM memory.items i WHERE i.source = 'calendar'
-     ON CONFLICT (item_id) DO UPDATE SET hash = excluded.hash, state = excluded.state, at = now()`,
+    `WITH changed AS (
+       INSERT INTO memory.extracted (item_id, hash, state)
+       SELECT id, hash, 'read' FROM memory.items WHERE source = 'calendar'
+       ON CONFLICT (item_id) DO UPDATE SET hash = excluded.hash, state = 'read', at = now()
+       WHERE memory.extracted.hash <> excluded.hash
+       RETURNING item_id
+     )
+     INSERT INTO memory.records (id, item_id, type, title, start_at, end_at, status, at, extractor, fields)
+     SELECT 'rec:' || i.id, i.id, 'appointment', i.title, i.at, nullif(coalesce(i.meta->>'endAt', i.meta->>'end'), '')::timestamptz,
+       CASE WHEN i.meta->>'deleted' = 'true' THEN 'cancelled' ELSE 'scheduled' END, i.at, 'extraction:calendar',
+       jsonb_build_object('location', i.meta->>'location', 'all_day', coalesce(i.meta->'all_day', i.meta->'allDay'))
+     FROM changed c JOIN memory.items i ON i.id = c.item_id
+     WHERE NOT EXISTS (SELECT 1 FROM memory.records r WHERE r.item_id = i.id AND r.extractor NOT LIKE 'extraction:%')
+     ON CONFLICT (id) DO UPDATE SET title = excluded.title, start_at = excluded.start_at, end_at = excluded.end_at,
+       status = excluded.status, at = excluded.at, fields = excluded.fields
+     WHERE memory.records.superseded_by IS NULL`,
   );
 }
 

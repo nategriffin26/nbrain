@@ -2,6 +2,8 @@ import type pg from "pg";
 import { expect, it, vi } from "vitest";
 import type * as Models from "../models.js";
 import { freshDatabase } from "../testdb.js";
+import { indexEvents } from "./events.js";
+import { embedding, fakeModels, restoreFetch } from "../testai.js";
 import { extractRecords, messageText, parseExtracted } from "./records.js";
 
 const answers = vi.hoisted(() => new Map<string, string>());
@@ -35,6 +37,29 @@ it("shows the model a mail or text with its local receipt time, sender and cappe
   expect(text.length).toBe("Email received 2026-02-03 11:17 (America/Chicago) from Acme Bank.\nSubject: Due soon\n\n".length + 8000);
   expect(messageText({ source: "imessage", at: new Date("2025-11-03T14:45:00Z"), sender: "+15555550123", title: "", body: "hi" }))
     .toBe("Text message received 2025-11-03 08:45 (America/Chicago) from +15555550123.\nSubject: \n\nhi");
+});
+
+it.runIf(!!process.env.TEST_DATABASE_URL)("a removed calendar slot stops counting as scheduled and can come back at the same time", async () => {
+  const { pool } = await freshDatabase("calendar_changes");
+  fakeModels(call => embedding(call.body.text!));
+  try {
+    await pool.query(`INSERT INTO brain.events (kind, source, external_id, at, title, body, data)
+      VALUES ('calendar.changed','calendar','visit@1',now(),'Office visit','Thursday at 3','{"start":"2026-12-03T21:00:00Z"}')`);
+    const appointments = async () => {
+      await indexEvents(pool);
+      await extractRecords(pool, 0);
+      return (await pool.query(`SELECT r.status, i.title FROM memory.records r JOIN memory.items i ON i.id = r.item_id`)).rows;
+    };
+    const booked = [{ status: "scheduled", title: "Office visit" }];
+    expect(await appointments()).toEqual(booked);
+    await pool.query(`UPDATE brain.events SET data = data || '{"deleted":true}'::jsonb`);
+    expect(await appointments()).toEqual([{ status: "cancelled", title: "Removed from calendar: Office visit" }]);
+    await pool.query(`UPDATE brain.events SET data = data - 'deleted'`);
+    expect(await appointments()).toEqual(booked);
+  } finally {
+    restoreFetch();
+    await pool.end();
+  }
 });
 
 it.runIf(!!process.env.TEST_DATABASE_URL)("bug: re-reading an item as no record left the record before it superseded by nothing, so it dropped out of every current view", async () => {
