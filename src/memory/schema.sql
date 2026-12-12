@@ -310,6 +310,7 @@ create table if not exists memory.session_parts (
 	unique (session_id, ordinal)
 );
 create index if not exists session_parts_by_prompt on memory.session_parts (at, session_id) where kind = 'prompt';
+create index if not exists session_parts_prompts on memory.session_parts (session_id, ordinal) where kind = 'prompt';
 -- Upgrade the first transcript index so filters run inside the BM25 scan.
 do $$ begin
 	if to_regclass('memory.session_parts_words') is not null
@@ -334,6 +335,14 @@ returns boolean language sql stable as $$
 	)
 $$;
 
+-- Sessions a reader may not see, for session_parts' row security. Security definer: the reader's own view of
+-- memory.sessions already leaves them out.
+create or replace function memory.hidden_session_ids() returns setof text
+language sql stable security definer set search_path = pg_catalog, pg_temp as $$
+	select s.id from memory.sessions s where not memory.session_visible(s.id, s.root_id, s.ancestor_ids, s.harness)
+$$;
+revoke execute on function memory.hidden_session_ids() from public;
+
 -- SQL callers cannot bypass a session's private mark. Owners can still rebuild the projection.
 alter table memory.sessions enable row level security;
 drop policy if exists session_visibility on memory.sessions;
@@ -341,11 +350,24 @@ create policy session_visibility on memory.sessions for select using (
 	current_user = 'memory_writer' OR memory.session_visible(id,root_id,ancestor_ids,harness)
 );
 alter table memory.session_parts enable row level security;
--- An uncorrelated array lets the literal session-id filter run inside BM25's Top K scan.
+-- Parts are filtered by the few hidden sessions, not the thousands of visible ones: a visible-id array is re-sorted on
+-- every per-session index probe and estimated at a handful of rows, which planned wide session listings past the
+-- statement timeout. The uncorrelated array still runs inside BM25's Top K scan. The '' element works around
+-- pg_search 0.26.2 returning no rows for `<> all` of an empty array; no session id is empty.
 drop policy if exists session_part_visibility on memory.session_parts;
 create policy session_part_visibility on memory.session_parts for select using (
-	session_id = any (array(select s.id from memory.sessions s))
+	session_id <> all (array(select memory.hidden_session_ids()) || ''::text)
 );
+
+-- Visible parts whose text contains an ILIKE pattern, through the trigram index. Row security keeps a reader's ILIKE off
+-- that index (ILIKE is not leakproof), so a reader's exact search would scan every part.
+create or replace function memory.session_parts_containing(pattern text)
+returns table (id bigint, session_id text, at timestamptz, scope text)
+language sql stable security definer set search_path = pg_catalog, pg_temp as $$
+	select p.id, p.session_id, p.at, p.scope from memory.session_parts p
+	where p.text ilike pattern and p.session_id <> all (array(select memory.hidden_session_ids()))
+$$;
+revoke execute on function memory.session_parts_containing(text) from public;
 
 -- memory-mcp's writer role, when it exists (`nbrain init` creates it with its password; memory_reader, the read-only role
 -- memory_ro logs in through, is created and granted by records.ts prepareReader): memory_writer may INSERT a note

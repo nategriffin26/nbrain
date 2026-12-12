@@ -27,11 +27,13 @@ it("clips tool output to 2 KB without losing its final diagnostic", () => {
 });
 
 describe.runIf(!!process.env.TEST_DATABASE_URL)("session projection and retrieval", () => {
-  let pool: pg.Pool;
+  let pool: pg.Pool, reader: pg.Pool;
   let archive: string;
   const work = { life: false }, life = { life: true };
   beforeAll(async () => {
-    ({ pool } = await freshDatabase("session_recall"));
+    let url: string;
+    ({ pool, url } = await freshDatabase("session_recall"));
+    reader = new pg.Pool({ connectionString: url, options: "-c role=memory_reader" });
     archive = await mkdtemp(join(tmpdir(), "nbrain-session-test-"));
     const save = (s: SessionTranscript) => storeSession(pool, { transcript: s, archivePath: join(archive, `${s.id}.jsonl.zst`), sourceFingerprint: "fixture", sourceBytes: 0 });
     await save(transcript("root", [part("owner", "quartz deployment"), part("life", "orchid appointment", { ordinal: 1, kind: "tool_result", role: "toolResult", scope: "life" })]));
@@ -43,7 +45,7 @@ describe.runIf(!!process.env.TEST_DATABASE_URL)("session projection and retrieva
     await save(transcript("secret", [part("secret-entry", `credential ${synthetic}`)]));
     await resolveSessionRoots(pool);
   }, 30_000);
-  afterAll(async () => { await pool?.end(); if (archive) await rm(archive, { recursive: true, force: true }); });
+  afterAll(async () => { await reader?.end(); await pool?.end(); if (archive) await rm(archive, { recursive: true, force: true }); });
 
   it("lists sessions by prompts inside the window even when they started earlier", async () => {
     const found = await listSessions(pool, { from: "2026-01-03T00:00:00Z", to: "2026-01-04T00:00:00Z", harness: "omp" }, work);
@@ -59,6 +61,12 @@ describe.runIf(!!process.env.TEST_DATABASE_URL)("session projection and retrieva
     expect((await searchSessions(pool, { query: "orchid" }, life)).results.map(row => row.id).sort()).toEqual(["session:chat", "session:root"]);
     expect((await listSessions(pool, { harness: "dross" }, work)).sessions).toEqual([]);
   });
+  it("lists and searches through the reader's row security when no session is private", async () => {
+    const listed = await listSessions(reader, { from: "2026-01-03T00:00:00Z", to: "2026-01-04T00:00:00Z", harness: "omp" }, work);
+    expect(listed.sessions.map(row => [row.id, row.first_prompt_line])).toEqual([["session:root", "quartz deployment"], ["session:secret", expect.stringContaining("credential")]]);
+    expect((await searchSessions(reader, { query: "quartz" }, work)).results.map(row => row.id).sort()).toEqual(["session:later", "session:root"]);
+    expect((await searchSessions(reader, { query: "exact-identifier-247", exact: true }, work)).results[0]).toMatchObject({ id: "session:root", receipt: "session:child#tool" });
+  });
   it("redacts a planted key before it reaches the part table or exact results", async () => {
     const synthetic = `sk-or-v1-${"a1b2c3d4".repeat(8)}`;
     expect((await pool.query("SELECT text FROM memory.session_parts WHERE session_id='secret'")).rows[0].text).toMatch(/\[REDACTED:/);
@@ -70,11 +78,11 @@ describe.runIf(!!process.env.TEST_DATABASE_URL)("session projection and retrieva
       expect((await searchSessions(pool, { query: "heliotrope" }, life)).results).toEqual([]);
       await expect(fetchSession(pool, "session:child#tool", undefined, life)).rejects.toThrow("No session");
       expect((await listSessions(pool, { include_subagents: true }, life)).sessions.map(row => row.id)).not.toContain("session:grandchild");
-      const client = await pool.connect();
-      try {
-        await client.query("BEGIN; SET LOCAL ROLE memory_reader");
-        expect((await client.query("SELECT session_id FROM memory.session_parts WHERE session_id IN ('child','grandchild')")).rows).toEqual([]);
-      } finally { await client.query("ROLLBACK"); client.release(); }
+      expect((await listSessions(reader, { include_subagents: true, from: "2026-01-01" }, life)).sessions.map(row => row.id)).not.toContain("session:grandchild");
+      expect((await searchSessions(reader, { query: "heliotrope" }, life)).results).toEqual([]);
+      expect((await searchSessions(reader, { query: "heliotrope", exact: true }, life)).results).toEqual([]);
+      expect((await reader.query("SELECT session_id FROM memory.session_parts WHERE session_id IN ('child','grandchild')")).rows).toEqual([]);
+      expect((await reader.query("SELECT session_id FROM memory.session_parts_containing('%heliotrope%')")).rows).toEqual([]);
     } finally { await pool.query("DELETE FROM memory.private WHERE target=$1", [target]); }
   });
   it("fetches full answers at the exact entry from the archive after the source is gone", async () => {
@@ -123,4 +131,33 @@ describe.runIf(!!process.env.TEST_DATABASE_URL)("session projection and retrieva
     expect(await ingestSessions(pool, { archiveRoot, ompRoot: sourceRoot })).toBe(0);
     expect((await pool.query("SELECT last_error FROM brain.cursors WHERE source='sessions'")).rows[0].last_error).toBeNull();
   });
+});
+
+describe.runIf(!!process.env.TEST_DATABASE_URL)("months-wide session windows", () => {
+  const sessions = 5000;
+  let pool: pg.Pool, reader: pg.Pool;
+  beforeAll(async () => {
+    let url: string;
+    ({ pool, url } = await freshDatabase("session_wide"));
+    // The live reader's statement timeout: per-session probes into session_parts once ran wide windows past it.
+    reader = new pg.Pool({ connectionString: url, options: "-c role=memory_reader -c statement_timeout=15s" });
+    await pool.query(`INSERT INTO memory.sessions (id,root_id,harness,original_path,archive_path,source_fingerprint,source_bytes,cwd,project,title,started,ended,scope,prompt_count,part_count)
+      SELECT 'wide-'||i,'wide-'||i,'omp','/synthetic/wide-'||i,'/synthetic/wide-'||i||'.jsonl.zst','fixture',0,'/synthetic/wide','wide','wide '||i,
+        timestamptz '2026-08-01T12:00:00Z' + i * interval '20 minutes', timestamptz '2026-08-01T12:12:00Z' + i * interval '20 minutes','work',3,13
+      FROM generate_series(1,$1) i`, [sessions]);
+    await pool.query(`INSERT INTO memory.session_parts (session_id,entry,ordinal,at,role,kind,scope,text)
+      SELECT 'wide-'||i,'e'||o,o,timestamptz '2026-08-01T12:00:00Z' + i * interval '20 minutes' + o * interval '1 minute',
+        CASE WHEN o % 6 = 0 THEN 'user' ELSE 'toolResult' END, CASE WHEN o % 6 = 0 THEN 'prompt' ELSE 'tool_result' END,'work',
+        'wide '||i||' part '||o||E'\\nsecond line'
+      FROM generate_series(1,$1) i, generate_series(0,12) o`, [sessions]);
+    await pool.query("ANALYZE memory.sessions; ANALYZE memory.session_parts");
+  }, 120_000);
+  afterAll(async () => { await reader?.end(); await pool?.end(); });
+
+  it.each([{ harness: "omp" as const }, {}, { include_subagents: true }])("lists every session of a four-month window as the reader (%o)", async filters => {
+    const found = await listSessions(reader, { from: "2026-08-01", to: "2026-12-11", ...filters }, { life: false });
+    expect(found.count).toBe(sessions);
+    expect(found.sessions[0]).toMatchObject({ id: "session:wide-1", first_prompt_line: "wide 1 part 0",
+      first_prompt: new Date("2026-08-01T12:20:00Z"), last_prompt: new Date("2026-08-01T12:32:00Z") });
+  }, 60_000);
 });

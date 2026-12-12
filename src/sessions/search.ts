@@ -63,11 +63,12 @@ export async function listSessions(pool: Pool, input: SessionWindow, access: Ses
   if (input.to) prompts.push(`p.at<${sql.add(dateBound(input.to, true))}`);
   if (input.from || input.to) where.push(`EXISTS (SELECT 1 FROM memory.session_parts p WHERE ${prompts.join(" AND ")})`);
   const { rows } = await pool.query(`SELECT 'session:' || s.id AS id,s.harness,s.project,s.title,s.cwd AS directory,
-    s.parent_id,s.started,s.ended,s.prompt_count,s.part_count,
-    (SELECT min(p.at) FROM memory.session_parts p WHERE p.session_id=s.id AND p.kind='prompt' ${access.life ? "" : "AND p.scope='work'"}) AS first_prompt,
-    (SELECT max(p.at) FROM memory.session_parts p WHERE p.session_id=s.id AND p.kind='prompt' ${access.life ? "" : "AND p.scope='work'"}) AS last_prompt,
-    (SELECT left(split_part(p.text,E'\\n',1),200) FROM memory.session_parts p WHERE p.session_id=s.id AND p.kind='prompt' ${access.life ? "" : "AND p.scope='work'"} ORDER BY p.ordinal LIMIT 1) AS first_prompt_line
-    FROM memory.sessions s WHERE ${where.join(" AND ")} ORDER BY s.started NULLS LAST,s.id`, sql.values);
+    s.parent_id,s.started,s.ended,s.prompt_count,s.part_count,pr.first_prompt,pr.last_prompt,pr.first_prompt_line
+    FROM memory.sessions s LEFT JOIN LATERAL (
+      SELECT min(p.at) AS first_prompt,max(p.at) AS last_prompt,(array_agg(left(split_part(p.text,E'\\n',1),200) ORDER BY p.ordinal))[1] AS first_prompt_line
+      FROM memory.session_parts p WHERE p.session_id=s.id AND p.kind='prompt' ${access.life ? "" : "AND p.scope='work'"}
+    ) pr ON true
+    WHERE ${where.join(" AND ")} ORDER BY s.started NULLS LAST,s.id`, sql.values);
   return { sessions: rows, count: rows.length, complete: true };
 }
 
@@ -85,17 +86,21 @@ export async function searchSessions(pool: Pool, input: SessionSearchInput, acce
   if (input.to) partWhere.push(`p.at<${sql.add(dateBound(input.to, true))}`);
   if (input.startedBefore) where.push(`r.started<${sql.add(input.startedBefore)}`);
   if (input.exclude) where.push(`r.id<>${sql.add(input.exclude.replace(/^session:/, ""))}`);
-  const score = input.exact ? "0::real" : "pdb.score(p.id)";
-  const match = input.exact ? `p.text ILIKE ${q}` : `p.text ||| ${q}::text`;
+  const partFilter = partWhere.length ? `AND ${partWhere.join(" AND ")}` : "";
+  const ranked = input.exact
+    // A reader's row security keeps ILIKE off the trigram index; session_parts_containing matches through it.
+    ? `SELECT t.id,t.session_id,t.entry,t.at,t.kind,t.text,0::real AS score FROM (
+         SELECT p.id FROM memory.session_parts_containing(${q}) p
+         WHERE p.session_id IN (SELECT id FROM eligible) ${partFilter}
+         ORDER BY p.at DESC NULLS LAST,p.id LIMIT 2000
+       ) p JOIN memory.session_parts t ON t.id=p.id`
+    : `SELECT p.id,p.session_id,p.entry,p.at,p.kind,p.text,pdb.score(p.id) AS score FROM memory.session_parts p
+       WHERE p.text ||| ${q}::text ${partFilter} AND p.session_id = ANY(ARRAY(SELECT id FROM eligible))
+       ORDER BY score DESC,p.id LIMIT 2000`;
   const { rows } = await pool.query<{ root_id: string; session_id: string; entry: string; at: Date | null; kind: string; text: string; score: number; harness: string; project: string | null; title: string | null }>(
     `WITH eligible AS MATERIALIZED (
        SELECT s.id,s.root_id,r.harness,r.project,r.title FROM memory.sessions s JOIN memory.sessions r ON r.id=s.root_id WHERE ${where.join(" AND ")}
-     ), ranked AS MATERIALIZED (
-       SELECT p.id,p.session_id,p.entry,p.at,p.kind,p.text,${score} AS score FROM memory.session_parts p
-       WHERE ${match} ${partWhere.length ? `AND ${partWhere.join(" AND ")}` : ""}
-         AND p.session_id = ANY(ARRAY(SELECT id FROM eligible))
-       ORDER BY ${input.exact ? "p.at DESC NULLS LAST,p.id" : "score DESC,p.id"} LIMIT 2000
-     )
+     ), ranked AS MATERIALIZED (${ranked})
      SELECT e.root_id,p.session_id,p.entry,p.at,p.kind,p.text,p.score,e.harness,e.project,e.title
      FROM ranked p JOIN eligible e ON e.id=p.session_id
      ORDER BY ${input.exact ? "p.at DESC NULLS LAST,p.id" : "p.score DESC,p.id"}`, sql.values);
