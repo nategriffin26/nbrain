@@ -151,3 +151,66 @@ it.runIf(!!process.env.TEST_DATABASE_URL)("bug: workers re-reading one chain at 
     ]);
   } finally { holder.release(); await pool.end(); }
 }, 60_000);
+
+it.runIf(!!process.env.TEST_DATABASE_URL)("mail arriving during extraction follows the same rules as mail already in the inbox", async () => {
+  const { pool } = await freshDatabase("records_arrival");
+  try {
+    await pool.query(`
+      INSERT INTO memory.items (id, source, kind, title, at, body, hash, origin)
+        VALUES ('first', 'gmail', 'message', 'Invoice', now(), 'First bill due Monday', 'first', 'event');
+      CREATE FUNCTION deliver() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+        INSERT INTO memory.items (id, source, kind, title, at, body, hash, origin, meta) VALUES
+          ('ad', 'gmail', 'message', 'New styles', now(), 'Free shipping all week', 'ad', 'event', '{"labels":["CATEGORY_PROMOTIONS"]}'),
+          ('text', 'imessage', 'message', '', now(), 'See you soon', 'text', 'event', '{}'),
+          ('bill', 'gmail', 'message', 'Your bill is due', now(), 'Please pay on Monday', 'bill', 'event', '{}');
+        RETURN NEW;
+      END $$;
+      CREATE TRIGGER arrival AFTER INSERT ON memory.extracted FOR EACH ROW WHEN (NEW.item_id = 'first') EXECUTE FUNCTION deliver()`);
+    answers.set("Please pay on Monday", DUE);
+    expect(await extractRecords(pool, later())).toBe(2);
+    expect((await pool.query("SELECT item_id, state FROM memory.extracted ORDER BY item_id")).rows).toEqual([
+      { item_id: "ad", state: "skipped" }, { item_id: "bill", state: "read" },
+      { item_id: "first", state: "read" }, { item_id: "text", state: "skipped" },
+    ]);
+    expect(await rows(pool)).toEqual([{ id: "rec:bill", supersedes: null, superseded_by: null, amount: 10 }]);
+  } finally { await pool.end(); }
+});
+
+it.runIf(!!process.env.TEST_DATABASE_URL)("a payment subject survives a promotions label and a short text can still be a bill", async () => {
+  const { pool } = await freshDatabase("records_subject");
+  try {
+    await pool.query(`INSERT INTO memory.items (id, source, kind, title, at, body, hash, origin, meta) VALUES
+      ('mail', 'gmail', 'message', 'Payment received', now(), 'Thank you for your membership', 'm', 'event', '{"labels":["CATEGORY_PROMOTIONS"]}'),
+      ('sms', 'imessage', 'message', '', now(), '$10 due', 's', 'event', '{}')`);
+    answers.set("Thank you for your membership", '{"kind":"paid","amount":8}');
+    answers.set("$10 due", DUE);
+    await extractRecords(pool, later());
+    expect((await pool.query("SELECT item_id, type, amount::float FROM memory.records ORDER BY item_id")).rows).toEqual([
+      { item_id: "mail", type: "payment", amount: 8 }, { item_id: "sms", type: "bill", amount: 10 },
+    ]);
+  } finally { await pool.end(); }
+});
+
+it.runIf(!!process.env.TEST_DATABASE_URL)("editing away the last bill notice restores the preceding one, even if the edit no longer needs a model", async () => {
+  const pool = await threeNotices("records_edit");
+  try {
+    await pool.query("UPDATE memory.items SET body = 'Never mind', hash = 'edited' WHERE id = 'c'");
+    expect(await extractRecords(pool, later())).toBe(0);
+    expect(await rows(pool)).toEqual([
+      { id: "rec:a", supersedes: null, superseded_by: "rec:b", amount: 10 },
+      { id: "rec:b", supersedes: "rec:a", superseded_by: null, amount: 10 },
+    ]);
+  } finally { await pool.end(); }
+});
+
+it.runIf(!!process.env.TEST_DATABASE_URL)("a time without AM or PM still identifies a possible appointment", async () => {
+  const { pool } = await freshDatabase("records_time");
+  try {
+    const body = "I will be there at 15:30";
+    await pool.query(`INSERT INTO memory.items (id, source, kind, at, body, hash, origin)
+      VALUES ('sms', 'imessage', 'message', '2026-10-01', $1, 'sms', 'event')`, [body]);
+    answers.set(body, '{"kind":"appt","starts_at":"2026-10-01T15:30"}');
+    await extractRecords(pool, later());
+    expect((await pool.query("SELECT start_at FROM memory.records")).rows).toEqual([{ start_at: new Date("2026-10-01T20:30Z") }]);
+  } finally { await pool.end(); }
+});
