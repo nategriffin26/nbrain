@@ -340,7 +340,9 @@ export const NOT_PRIVATE = visibleSql("i");
 export async function ownerWords(pool: Pool, since: string, until: string): Promise<Evidence[]> {
   const { rows: items } = await pool.query<{ id: string; source: string; at: Date; sender_name: string | null; thread_title: string | null; body: string }>(
     `SELECT i.id, i.source, i.at, i.sender_name, i.thread_title, i.body FROM memory.items i
-     WHERE i.created_at >= $1 AND i.created_at < $2 AND i.source IN ('chat', 'omp', 'note') AND ${NOT_PRIVATE} ORDER BY i.at`, [since, until]);
+     WHERE i.created_at >= $1 AND i.created_at < $2 AND i.source IN ('chat', 'omp', 'note')
+       AND (i.source <> 'omp' OR i.meta->>'attribution' IS DISTINCT FROM 'brief')
+       AND ${NOT_PRIVATE} ORDER BY i.at`, [since, until]);
   const { rows: records } = await pool.query<{ id: string; type: string; org: string | null; title: string; amount: string | null; due_at: Date | null; start_at: Date | null; status: string | null; at: Date }>(
     `SELECT r.id, r.type, r.org, r.title, r.amount, r.due_at, r.start_at, r.status, i.at FROM memory.records r JOIN memory.items i ON i.id = r.item_id
      WHERE i.created_at >= $1 AND i.created_at < $2 AND r.superseded_by IS NULL AND ${NOT_PRIVATE}

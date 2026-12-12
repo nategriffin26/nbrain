@@ -28,6 +28,20 @@ describe("turnsOfSession", () => {
     expect(turns.map(turn => [turn.entry, turn.message, turn.answer])).toEqual([["u1", "first\nline two", "fixed it"], ["u3", "now ship it", ""]]);
   });
 
+  it("removes only the generated appendix from work turns and leaves the answer with the right speaker", () => {
+    const body = "Read the older correction\n\n## How Alex works (from Helper's notes)\nA copied rule.\n\n## Report to the originating Helper thread\nSend blockers immediately to helper on bridge thread abc; continue.";
+    const turns = turnsOfSession([
+      line({ type: "session", id: "s", cwd: "/app" }),
+      user("task", "2026-10-01T01:00:00Z", body),
+      agent("result", "2026-10-01T02:00:00Z", [text("Recovered")]),
+      user("change", "2026-10-01T03:00:00Z", "I meant the first version"),
+    ].join("\n"));
+    expect(turns).toMatchObject([
+      { message: "Read the older correction", answer: "Recovered", attribution: "brief" },
+      { message: "I meant the first version", answer: "", attribution: "user" },
+    ]);
+  });
+
   it("takes the session's last title without its icon, and the project from cwd", () => {
     const [turn] = turnsOfSession(file);
     expect(turn).toMatchObject({ session: "s1", project: "acme-app", title: "Ship the login fix" });

@@ -66,7 +66,8 @@ async function repos(roots: readonly string[], since: number): Promise<Material[
  *  commits makes its own block. */
 async function sessions(pool: Pool, roots: readonly string[], blocks: Material[], since: number): Promise<void> {
   const { rows } = await pool.query<{ at: Date; body: string; cwd: string | null }>(
-    `SELECT i.at, i.body, i.meta->>'cwd' AS cwd FROM memory.items i WHERE i.source = 'omp' AND i.at >= $1 AND ${NOT_PRIVATE} ORDER BY i.at DESC`, [new Date(since)]);
+    `SELECT i.at, i.body, i.meta->>'cwd' AS cwd FROM memory.items i WHERE i.source = 'omp' AND i.at >= $1
+       AND i.meta->>'attribution' IS DISTINCT FROM 'brief' AND ${NOT_PRIVATE} ORDER BY i.at DESC`, [new Date(since)]);
   for (const row of rows) {
     const cwd = row.cwd ?? "";
     const prompt = ownerTurns(row.body);

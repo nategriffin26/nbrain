@@ -130,5 +130,5 @@ Put `bin/` on your `PATH` to type `nbrain`. `nbrain help` lists them:
 | `now [--dry-run]` | Writes `now.md` now, or only prints it |
 | `weekly [--send]` | Prints this week's Sunday message, or sends it |
 | `omp` | Reads new omp sessions now |
-| `session-ingest` | Archives and projects new or changed sessions without changing prior archive bytes |
+| `session-ingest` | Archives and indexes new or changed sessions. Run once on upgrade to correct older worker launches. The event indexer refreshes those turns without changing their dates or the archive. |
 | `eval [questions.json]` | The retrieval eval |

@@ -200,7 +200,10 @@ export async function writeItems(pool: Pool, items: readonly ItemInput[]): Promi
        SELECT * FROM jsonb_to_recordset($1) AS x(id text, source text, kind text, ext_id text, thread text, thread_title text, title text, at timestamptz, sender text, sender_name text, recipients jsonb, from_me boolean, url text, body text, meta jsonb, hash text, origin text, event_id bigint, agent text)
        ON CONFLICT (id) DO UPDATE SET source = excluded.source, kind = excluded.kind, ext_id = excluded.ext_id, thread = excluded.thread, thread_title = excluded.thread_title, title = excluded.title, at = excluded.at,
          sender = excluded.sender, sender_name = excluded.sender_name, recipients = excluded.recipients, from_me = excluded.from_me, url = excluded.url, body = excluded.body, meta = excluded.meta,
-         hash = excluded.hash, origin = excluded.origin, event_id = excluded.event_id, agent = excluded.agent, updated_at = now()`,
+         hash = excluded.hash, origin = excluded.origin, event_id = excluded.event_id, agent = excluded.agent,
+         -- Correcting the speaker on a historical worker launch is not a new turn.
+         updated_at = CASE WHEN excluded.source='omp' AND excluded.meta->>'attribution'='brief' AND memory.items.from_me
+           THEN memory.items.updated_at ELSE now() END`,
       [JSON.stringify(writes.map(({ item }) => ({ id: item.id, source: item.source, kind: item.kind, ext_id: item.ext_id ?? null, thread: item.thread ?? null, thread_title: item.thread_title ?? null, title: item.title, at: item.at.toISOString(), sender: item.sender ?? null, sender_name: item.sender_name ?? null, recipients: item.recipients ?? [], from_me: item.from_me ?? false, url: item.url ?? null, body: item.body, meta: item.meta ?? {}, hash: item.hash, origin: item.origin, event_id: item.event_id ?? null, agent: item.agent ?? null })))],
     );
     await client.query("DELETE FROM memory.item_people WHERE item_id = ANY($1)", [finalIds]);

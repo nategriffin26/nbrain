@@ -162,10 +162,48 @@ describe("parseSession", () => {
     expect(parsed.parts[2]!.text).toBe("Event details");
   });
 
+  it("does not mistake a worker launch for a typed request, or the owner's next turn for a launch", () => {
+    const brief = "Check retrieval\n\n## Report to the originating Helper thread\nYour bridge address is registered by omp. Send blockers immediately to helper on bridge thread t; continue.";
+    const source = raw(ompHeader,
+      ompMessage("start", { role: "user", attribution: "user", content: brief }),
+      ompMessage("reply", { role: "user", attribution: "user", content: "Please use the older data" }));
+    expect(parseSession(source, "omp", "root.jsonl")!.parts.map(p => [p.kind, p.text])).toEqual([
+      ["brief", brief], ["prompt", "Please use the older data"],
+    ]);
+  });
+
+  it("uses the chat trigger, not the words, to identify owner prompts and excludes test chats", () => {
+    const chat = (test: boolean) => parseSession(raw(
+      { type: "thread", row: { id: "th", test } },
+      ...["user", "webhook", "reaction", "follow_up", null].map((trigger, i) => ({
+        type: "message", row: { role: "user", id: `m${i}`, trigger, blocks: [{ kind: "text", text: i ? "I agree" : "Run routine cleanup" }] },
+      })),
+    ), "dross", "rakazo:threads/th")!.parts.filter(p => p.kind === "prompt").map(p => p.entry);
+    expect(chat(false)).toEqual(["m0"]);
+    expect(chat(true)).toEqual([]);
+  });
+
+  it("keeps the actual decision and its terms without exposing input answers or inventing a choice", () => {
+    const ask = { kind: "ask", status: "answered", text: "Apply?", detail: "Keep the weekly export.", actions: [{ id: "c1", label: "Accept" }, { id: "c2", label: "Decline" }] };
+    const chat = parseSession(raw(
+      { type: "thread", row: { id: "th" } },
+      { type: "message", row: { id: "card", role: "bot", blocks: [
+        { ...ask, answer: "c2" }, { ...ask, answer: "Instead, export daily" },
+        { ...ask, input: "secret", purpose: "otp", answer: "432100" },
+        { ...ask, credential: {}, answer: "do not index" },
+        { kind: "ask", status: "answered", instructionUpdate: true, text: "An update" },
+      ] } },
+    ), "dross", "rakazo:threads/th")!;
+    expect(chat.parts[0]!.text).toContain("Keep the weekly export.");
+    expect(chat.parts.filter(p => p.role === "user").map(p => [p.entry, p.text])).toEqual([
+      ["card:0:answer", "Selected: Decline (c2)"], ["card:1:answer", "Instead, export daily"],
+    ]);
+  });
+
   it("rebuilds Dross rows with life scope and excludes routine and bot handoffs from prompt attribution", () => {
     const parsed = parseSession(raw(
       { type: "thread", row: { id: "thread-one", botId: "assistant", createdAt: "2026-10-01T10:00:00" } },
-      { type: "message", row: { id: "owner", role: "user", createdAt: at, blocks: [{ kind: "text", text: "Request" }, { kind: "text", text: "More detail" }] } },
+      { type: "message", row: { id: "owner", role: "user", trigger: "user", createdAt: at, blocks: [{ kind: "text", text: "Request" }, { kind: "text", text: "More detail" }] } },
       { type: "message", row: { id: "routine", role: "user", createdAt: at, blocks: [{ kind: "text", text: "Run routine daily" }] } },
       { type: "message", row: { id: "handoff", role: "user", createdAt: at, blocks: [{ kind: "bot_message_received", text: "Agent brief" }] } },
       { type: "message", row: { id: "bot", role: "bot", createdAt: at, blocks: [

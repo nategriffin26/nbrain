@@ -6,6 +6,7 @@ import { createInterface } from "node:readline";
 import { DatabaseSync } from "node:sqlite";
 import type { Pool } from "pg";
 import { botSkipped } from "../config.js";
+import { workerTask } from "./attribution.js";
 import type { SessionHarness, SessionPartKind, SessionScope, SessionTranscript } from "./types.js";
 
 export interface SessionSourceError {
@@ -168,7 +169,9 @@ export function parseSession(raw: Buffer, harness: SessionHarness, originalPath:
         const entry = string(r.id) ?? `line:${index}`;
         time(at);
         if (role === "user") {
-          add(entry, at, role, m.attribution === "user" && !ancestor && !result.scratch ? "prompt" : "brief", text(m.content));
+          const body = text(m.content);
+          const owner = m.attribution === "user" && !ancestor && !result.scratch && (result.parts.length > 0 || workerTask(body) === null);
+          add(entry, at, role, owner ? "prompt" : "brief", body);
         } else if (role === "assistant") {
           if (typeof m.content === "string") add(entry, at, role, "answer", m.content);
           for (const [partIndex, p] of array(m.content).map(row).entries()) {
@@ -271,10 +274,10 @@ export function parseSession(raw: Buffer, harness: SessionHarness, originalPath:
         time(at);
         const blocks = array(m.blocks).map(row);
         const body = blocks.filter(b => !["thinking", "reasoning", "redacted_thinking"].includes(String(b.kind ?? b.type)))
-          .map(b => text(b.text)).filter(Boolean).join("\n");
-        const handoff = blocks.some(b => b.kind === "bot_message_received");
-        add(entry, at, role, role === "user" ? body.startsWith("Run routine") || handoff ? "brief" : "prompt"
-          : role === "bot" ? "answer" : "brief", body);
+          .flatMap(b => b.kind === "ask" && !b.input && !b.credential ? [text(b.text), text(b.detail)] : [text(b.text)]).filter(Boolean).join("\n");
+        // The harness delivers webhooks, reactions and follow-ups in the user role too.
+        const owner = role === "user" && m.trigger === "user" && !header.test;
+        add(entry, at, role, owner ? "prompt" : role === "bot" ? "answer" : "brief", body);
         for (const [i, b] of blocks.entries()) {
           const key = `${entry}:${i}`;
           const kind = b.kind ?? b.type;
@@ -289,7 +292,12 @@ export function parseSession(raw: Buffer, harness: SessionHarness, originalPath:
             if (b.result != null) output(`${key}:result`, at, null, b.name, b.result);
           } else if (kind === "tool_call" || kind === "tool_use") call(key, at, b.id, b.name ?? b.tool, b.input ?? b.arguments);
           else if (kind === "tool_result") output(key, at, b.tool_use_id ?? b.call_id, b.name ?? b.tool, b.content ?? b.output);
-          if (kind === "ask" && b.answer != null) add(`${key}:answer`, at, "user", "brief", json(b.answer));
+          if (kind === "ask" && !b.input && !b.credential && !b.purpose && Array.isArray(b.actions)) {
+            const answer = string(b.answer);
+            const selected = answer && b.actions.map(row).find(a => a.id === answer);
+            const label = selected && string(selected.label);
+            if (answer) add(`${key}:answer`, at, "user", "brief", label ? `Selected: ${label} (${answer})` : answer);
+          }
         }
       }
       break;
@@ -493,6 +501,9 @@ async function* discoverHarnessSources(options: SessionSourceOptions): AsyncGene
       FROM public.messages m WHERE m."threadId" = t.id), '')) AS fingerprint FROM public.threads t WHERE t.id = $1`;
     for (const { id, bot } of ids.rows) {
       if (botSkipped(bot)) continue;
+      // Dross reserves ZZ for test bots. Keep their transcripts, but never count them as the owner.
+      const test = bot?.startsWith("ZZ") ?? false;
+      const prefix = test ? "postgres:test:" : "postgres:chat:";
       let revision;
       try { revision = await pool.query<{ fingerprint: string }>(revisionSql, [id]); }
       catch {
@@ -501,7 +512,7 @@ async function* discoverHarnessSources(options: SessionSourceOptions): AsyncGene
       }
       if (!revision.rows[0]) continue;
       yield {
-        harness: "dross", originalPath: `rakazo:threads/${id}`, sourceFingerprint: `postgres:${revision.rows[0].fingerprint}`, scratch: false,
+        harness: "dross", originalPath: `rakazo:threads/${id}`, sourceFingerprint: prefix + revision.rows[0].fingerprint, scratch: false,
         async read() {
           const client = await pool.connect();
           try {
@@ -510,9 +521,9 @@ async function* discoverHarnessSources(options: SessionSourceOptions): AsyncGene
             const thread = await client.query<{ row: Row }>("SELECT row_to_json(t) AS row FROM public.threads t WHERE id = $1", [id]);
             if (!thread.rows[0] || !fingerprint.rows[0]) throw new Error("Session source was removed during discovery");
             const messages = await client.query<{ row: Row }>('SELECT row_to_json(m) AS row FROM public.messages m WHERE "threadId" = $1 ORDER BY seq, id', [id]);
-            const raw = Buffer.from(exportRows("thread", thread.rows.map(r => r.row)) + exportRows("message", messages.rows.map(r => r.row)));
+            const raw = Buffer.from(exportRows("thread", thread.rows.map(r => test ? { ...r.row, test } : r.row)) + exportRows("message", messages.rows.map(r => r.row)));
             await client.query("COMMIT");
-            return { raw, sourceFingerprint: `postgres:${fingerprint.rows[0].fingerprint}` };
+            return { raw, sourceFingerprint: prefix + fingerprint.rows[0].fingerprint };
           } catch (error) { await client.query("ROLLBACK"); throw error; } finally { client.release(); }
         },
       };

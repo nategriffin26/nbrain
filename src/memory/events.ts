@@ -51,8 +51,10 @@ export function itemOfEvent(event: Pick<NewEvent, "kind" | "at" | "title" | "bod
     case "chat.turn":
       if (botSkipped(text(data.bot))) return undefined;
       return { ...base, id: `chat:${event.external_id}`, source: "chat", kind: "message", thread: text(data.threadId), thread_title: text(data.bot), sender: text(data.bot) };
-    case "work.turn":
-      return { ...base, id: `omp:${event.external_id}`, source: "omp", kind: "message", thread: text(data.session), thread_title: text(event.title) ?? text(data.project), sender: OWNER.name, from_me: true };
+    case "work.turn": {
+      const worker = data.attribution === "brief";
+      return { ...base, id: `omp:${event.external_id}`, source: "omp", kind: "message", thread: text(data.session), thread_title: text(event.title) ?? text(data.project), sender: worker ? "Worker brief" : OWNER.name, from_me: !worker };
+    }
     case "capture":
       // the owner's reason for saving it is searchable at once (each chunk's context line); enrichment adds the rest
       return { ...base, id: data.as === "research" ? researchId(event.external_id ?? "") : savedId(event.external_id ?? ""), source: data.as === "research" ? "research" : "saved", kind: data.as === "research" || data.form === "note" ? "note" : data.form === "pdf" || data.form === "file" ? "doc" : "page", sender: text(data.by), contexts: whyContexts(body, text(data.why)) };
