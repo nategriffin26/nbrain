@@ -56,11 +56,16 @@ export async function resolveCitations(reader: Reader, agent: Agent, citations: 
 /** Hash just the cited, redacted part. A session revision would also disclose changes to hidden parts. */
 async function readEntries(reader: Reader, agent: Agent, pointers: string[], found: Map<string, Found>) {
   const { rows } = await reader.query<{ pointer: string; kind: string; revision: string; at: Date | null }>(`
+    WITH requested AS MATERIALIZED (
+      SELECT pointer, substring(pointer FROM '^session:([^#]+)#') AS session_id,
+        substring(pointer FROM '^session:[^#]+#(.+)$') AS entry
+      FROM unnest($1::text[]) AS q(pointer)
+    )
     SELECT pointer, p.kind, p.at, encode(sha256(convert_to(jsonb_build_array(
       p.kind,p.role,extract(epoch FROM p.at),p.text)::text,'UTF8')), 'hex') AS revision
-    FROM unnest($1::text[]) AS q(pointer)
-    JOIN memory.sessions s ON s.id=substring(pointer FROM '^session:([^#]+)#')
-    JOIN memory.session_parts p ON p.session_id=s.id AND p.entry=substring(pointer FROM '^session:[^#]+#(.+)$')
+    FROM requested q
+    JOIN memory.sessions s ON s.id=q.session_id
+    JOIN memory.session_parts p ON p.session_id=q.session_id AND p.entry=q.entry
     WHERE ${sessionVisible("s")} AND ($2 OR (s.scope='work' AND p.scope='work'))
       AND p.id NOT IN (SELECT id FROM memory.hidden_session_parts())`,
     [pointers, has(agent, "life") || has(agent, "archive")]);

@@ -459,8 +459,15 @@ $$;
 -- memory.sessions already leaves them out.
 create or replace function memory.hidden_session_ids() returns setof text
 language sql stable security definer set search_path = pg_catalog, pg_temp as $$
-	select s.id from memory.sessions s where not memory.session_visible(s.id, s.root_id, s.ancestor_ids, s.harness)
-		or (s.harness='dross' and s.chat_runs is null)
+	-- An unrelated private mail or text thread cannot match a session. Check namespaces once
+	-- before invoking the ancestry predicate for every session on each protected table read.
+	select s.id from memory.sessions s
+	where (s.harness='dross' and s.chat_runs is null)
+		or case when exists (select from memory.private where target like 'session:%')
+			or (case when s.harness='dross' then 'chat' else s.harness end) in
+				(select split_part(target,':',2) from memory.private where target like 'thread:%')
+		then not memory.session_visible(s.id, s.root_id, s.ancestor_ids, s.harness)
+		else false end
 $$;
 revoke execute on function memory.hidden_session_ids() from public;
 
