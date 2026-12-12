@@ -138,11 +138,28 @@ describe.runIf(!!process.env.TEST_DATABASE_URL)("literal search and folded histo
     await pool.query(`INSERT INTO memory.chunks (item_id,part,start_at,end_at,heading,people,context,text,embed_hash,embedding)
       SELECT id,0,0,length(body),title,'','',body,'fixture',$1::halfvec FROM memory.items`, [`[${Array(1024).fill(0.01).join(",")}]`]);
     await pool.query(`INSERT INTO memory.people(id,kind,name) VALUES ('person:casey','person','Casey Example');
+      INSERT INTO memory.people(id,kind,name,aliases) VALUES ('org:forge','org','Forge','["Alex Example"]'), ('person:alex','self','Alex','["Alex Example"]');
+      UPDATE memory.items SET from_me = true WHERE id IN ('text-one', 'private-item');
+      INSERT INTO memory.item_people VALUES ('text-two','org:forge','sender'), ('text-two','person:alex','recipient');
       INSERT INTO memory.item_people SELECT id,'person:casey','recipient' FROM memory.items WHERE id NOT IN ('wrong-source','phrase-old');
       INSERT INTO memory.private(target,by) VALUES ('private-item','test'),('thread:gmail:hidden','test');
       INSERT INTO memory.records(id,item_id,type,at,extractor,superseded_by) VALUES ('old-record','phrase-old','order','2026-01-01','test','correction:1');
       UPDATE memory.items SET meta = '{"item":"private-item"}' WHERE id = 'private-record'`);
   }, 30_000);
+
+  it("finds the owner's sent texts even without a sender link or when a company uses the owner's name", async () => {
+    for (const person of ["Alex", "alex example", "person:alex"]) {
+      const filter = { source: ["imessage"], person };
+      const found = await search(pool, { ...filter, query: "cerulean", exact: true });
+      expect(found.person).toEqual([{ id: "person:alex", name: "Alex" }]);
+      expect(found.results.map(hit => hit.id)).toEqual(["text-one"]);
+      const daily = await changes(pool, { ...filter, since: "2026-01-01" }, new Date("2026-01-04"));
+      expect(daily.counts).toEqual({ imessage: 1 });
+      expect(daily.threads[0]!.latest.id).toBe("text-one");
+    }
+    const org = await search(pool, { query: "cerulean", person: "Forge", exact: true });
+    expect(org.results.map(hit => hit.id)).toEqual(["text-two"]);
+  });
   afterAll(async () => { await pool?.end(); });
 
   it.each(["", " ", "\t\r\n"])("does not treat blank exact query %j as strong evidence", async query => {

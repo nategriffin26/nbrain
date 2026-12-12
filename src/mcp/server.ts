@@ -39,7 +39,7 @@ import { captureTools } from "../capture/save.js";
 import { NOW_FILE, profileFiles, readNow } from "../context/profile.js";
 import { readCard } from "../library/cards.js";
 import { LIBRARY_TOOLS } from "../library/mcp.js";
-import { MCP_TOOLS } from "./contract.js";
+import { ITEM_SOURCES, MCP_TOOLS } from "./contract.js";
 import { type Agent, type Call, has, inReach, isContent, type Reach, reachOf, ScopeError, type Tool, WORK_SOURCES } from "./types.js";
 import { createAuth, requestCaller } from "./auth.js";
 import { WRITE_TOOLS } from "./writes.js";
@@ -79,12 +79,18 @@ const auth = createAuth({ home: HOME });
 async function scoped(agent: Agent, asked: unknown): Promise<{ reach?: Reach; source?: string[] }> {
   const reach = reachOf(agent);
   const source = Array.isArray(asked) && asked.length ? asked.map(String) : undefined;
-  if (!reach) return source ? { source } : {};
-  const outside = (source ?? []).filter(each => !reach.sources.includes(each));
-  if (outside.length) {
-    const part = reach.agent === null ? [] : (await reader.query<{ source: string }>("SELECT DISTINCT source FROM memory.items WHERE agent = $1", [reach.agent])).rows.map(row => row.source);
-    const refused = outside.filter(each => !part.includes(each));
-    if (refused.length) throw new ScopeError(`Not in ${agent.name}'s scope: source ${refused.join(", ")}. This token (scopes: ${agent.scopes.join(", ")}) may search only ${reach.sources.join(", ")}${part.length ? ` and its own agent's ${part.join(", ")}` : ""}; the rest of the record needs life scope.`);
+  const allowed = reach?.sources ?? ITEM_SOURCES;
+  const outside = source?.filter(name => !allowed.includes(name));
+  if (outside?.length) {
+    // Check custom sources inside this caller's reach only.
+    const { rows } = await reader.query<{ source: string }>(reach
+      ? "SELECT DISTINCT source FROM memory.items WHERE agent = $1"
+      : "SELECT DISTINCT source FROM memory.items WHERE source = ANY($1)", [reach ? reach.agent : outside]);
+    const part = rows.map(row => row.source);
+    const refused = outside.filter(name => !part.includes(name));
+    const unknown = refused.filter(name => !ITEM_SOURCES.includes(name) && !(reach && name.startsWith("pages-")));
+    if (unknown.length) throw new CallerError(`Unknown source: ${unknown.join(", ")}. Use ${[...allowed, ...part].join(", ")}. Imported notes: saved. Bookmarks: x. Coding turns: omp. For transcripts use session_search.${reach ? "" : " Mail: gmail. Texts: imessage. Agent notes: note."}`);
+    if (refused.length) throw new ScopeError(`Not in ${agent.name}'s scope: source ${refused.join(", ")}. This token (scopes: ${agent.scopes.join(", ")}) may search only ${allowed.join(", ")}${part.length ? ` and its own agent's ${part.join(", ")}` : ""}; the rest of the record needs life scope.`);
   }
   return { reach, ...(source ? { source } : {}) };
 }

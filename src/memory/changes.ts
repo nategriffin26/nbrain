@@ -35,7 +35,7 @@ export async function changes(pool: Pool, input: { since: string; source?: strin
   if (input.person) {
     const people = await resolvePerson(pool, input.person);
     if (!people.length) return { since, counts: {}, threads: [] };
-    where.push(personSql("i", add(people.map(person => person.id))));
+    where.push(personSql("i", people, add));
   }
   const { rows } = await pool.query<{ source: string; thread: string | null; title: string; who: string; first: Date; last: Date; count: string; total: string; id: string; body: string }>(`
     WITH grouped AS (
