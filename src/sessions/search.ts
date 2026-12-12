@@ -78,7 +78,7 @@ export async function searchSessions(pool: Pool, input: SessionSearchInput, acce
   const terms = sessionTerms(input.query);
   if (!input.query.trim() || (!input.exact && !terms.length)) return { results: [], ms: performance.now() - started };
   const sql = new Parameters();
-  const q = sql.add(input.exact ? `%${input.query.replace(/[\\%_]/g, "\\$&")}%` : terms.join(" "));
+  const q = sql.add(input.exact ? input.query : terms.join(" "));
   const where = [...sessionFilters(sql, input, access, "r"), sessionVisible("s")];
   const partWhere: string[] = [];
   if (!access.life) { partWhere.push("p.scope='work'"); where.push("s.scope='work'"); }

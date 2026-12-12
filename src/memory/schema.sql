@@ -359,14 +359,18 @@ create policy session_part_visibility on memory.session_parts for select using (
 	session_id <> all (array(select memory.hidden_session_ids()) || ''::text)
 );
 
--- Visible parts whose text contains an ILIKE pattern, through the trigram index. Row security keeps a reader's ILIKE off
--- that index (ILIKE is not leakproof), so a reader's exact search would scan every part.
-create or replace function memory.session_parts_containing(pattern text)
+-- Visible parts whose text contains needle, case-insensitively, through the trigram index. Row security keeps a reader's
+-- ILIKE off that index (ILIKE is not leakproof), so a reader's exact search would scan every part. The needle is escaped
+-- here: the match also runs on hidden rows, and a caller's pattern could turn an ILIKE error into a test of their text.
+-- EXECUTE plans each call for its pattern, so a needle without trigrams takes a table scan instead of the whole index.
+create or replace function memory.session_parts_containing(needle text)
 returns table (id bigint, session_id text, at timestamptz, scope text)
-language sql stable security definer set search_path = pg_catalog, pg_temp as $$
-	select p.id, p.session_id, p.at, p.scope from memory.session_parts p
-	where p.text ilike pattern and p.session_id <> all (array(select memory.hidden_session_ids()))
-$$;
+language plpgsql stable security definer set search_path = pg_catalog, pg_temp as $$
+begin
+	return query execute 'select p.id, p.session_id, p.at, p.scope from memory.session_parts p
+		where p.text ilike $1 and p.session_id <> all (array(select memory.hidden_session_ids()))'
+	using '%' || replace(replace(replace(needle, '\', '\\'), '%', '\%'), '_', '\_') || '%';
+end $$;
 revoke execute on function memory.session_parts_containing(text) from public;
 
 -- memory-mcp's writer role, when it exists (`nbrain init` creates it with its password; memory_reader, the read-only role

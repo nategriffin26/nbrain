@@ -66,6 +66,9 @@ describe.runIf(!!process.env.TEST_DATABASE_URL)("session projection and retrieva
     expect(listed.sessions.map(row => [row.id, row.first_prompt_line])).toEqual([["session:root", "quartz deployment"], ["session:secret", expect.stringContaining("credential")]]);
     expect((await searchSessions(reader, { query: "quartz" }, work)).results.map(row => row.id).sort()).toEqual(["session:later", "session:root"]);
     expect((await searchSessions(reader, { query: "exact-identifier-247", exact: true }, work)).results[0]).toMatchObject({ id: "session:root", receipt: "session:child#tool" });
+    // "_" and "%" are literal: unescaped, "exact_identifier" would match "exact-identifier".
+    expect((await searchSessions(reader, { query: "exact_identifier", exact: true }, work)).results).toEqual([]);
+    expect((await searchSessions(reader, { query: "exact%247", exact: true }, work)).results).toEqual([]);
   });
   it("redacts a planted key before it reaches the part table or exact results", async () => {
     const synthetic = `sk-or-v1-${"a1b2c3d4".repeat(8)}`;
@@ -82,7 +85,10 @@ describe.runIf(!!process.env.TEST_DATABASE_URL)("session projection and retrieva
       expect((await searchSessions(reader, { query: "heliotrope" }, life)).results).toEqual([]);
       expect((await searchSessions(reader, { query: "heliotrope", exact: true }, life)).results).toEqual([]);
       expect((await reader.query("SELECT session_id FROM memory.session_parts WHERE session_id IN ('child','grandchild')")).rows).toEqual([]);
-      expect((await reader.query("SELECT session_id FROM memory.session_parts_containing('%heliotrope%')")).rows).toEqual([]);
+      expect((await reader.query("SELECT session_id FROM memory.session_parts WHERE text ||| 'heliotrope'")).rows).toEqual([]);
+      expect((await reader.query("SELECT session_id FROM memory.session_parts_containing('heliotrope')")).rows).toEqual([]);
+      // A pattern ending in an escape errors only when a row matches what precedes it, which would test hidden text.
+      expect((await reader.query("SELECT session_id FROM memory.session_parts_containing($1)", ["%heliotrope disc\\"])).rows).toEqual([]);
     } finally { await pool.query("DELETE FROM memory.private WHERE target=$1", [target]); }
   });
   it("fetches full answers at the exact entry from the archive after the source is gone", async () => {
