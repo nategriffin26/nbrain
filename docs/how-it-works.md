@@ -84,6 +84,12 @@ Coding sessions are work scope; Dross threads and life-tool results require life
 
 Mail and texts that mention money, an order, a booking or a due date (not Gmail's promotions, social or forums tabs) are read by the extraction model into typed records: bill, payment, order, appointment and a few more, each pointing at the item it came from. A message is a record only when it is itself a bill owed, a payment made, an order placed (with its shipping and delivery updates) or an appointment kept; a "statement ready" alert, a sale or deposit notice, a low-balance warning, an invitation not yet accepted and group-chat plans are not. On a blind check of fresh messages this cut records that weren't records from 43-46% to 8-9%, and missed 4-5% of real ones. Calendar events become appointments as they stand. A later record of the same thing sets `superseded_by` on the earlier one; so does a correction that shows a record was never true, and a record a correction retracted is never rewritten by a re-read. When a re-read finds an item is no record, its record is deleted and the one it superseded is current again. Search shows a current record with the item it was read from and leaves superseded ones out; `fetch` by id still opens them.
 
+Each record describes one notice. Open its source with `fetch` using `item_id` or the citation on a person’s page. Check the original before treating a notice as proof that a bill is still owed or a booking is still on.
+
+For the latest notice, filter `records` by `superseded_by IS NULL`. Payments are grouped by organisation, amount and day, and by receipt number when the subject includes it. An edit that removes a record restores the previous notice. A record retracted by a correction stays retracted.
+
+To regroup existing receipts and orders once after updating, run `psql "$DATABASE_URL" -1 -v ON_ERROR_STOP=1 -f bin/repair-records.sql`. This also combines references written with and without a leading `#`. It does not read the messages with a model or change their text.
+
 ## The profile
 
 Short statements about the owner in markdown files in the context repo:
