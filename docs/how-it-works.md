@@ -151,7 +151,7 @@ Once a week, at the first tick from 09:00 on Sunday, ingest sends a message thro
 
 - **Profile changes** (profile layer only). Each curator and correction commit of the week in plain words, with the id that takes it back.
 - **Library.** The digest above.
-- **Checkup.** The recall eval's latest score beside the week before, connectors not read in the last day or whose last read failed, whether the search judge and the embeddings answered, and how many bookmarks and saves are still to card.
+- **Checkup.** Which connectors failed or fell behind, whether the search judge and embeddings answered, and how many bookmarks and saves still need cards.
 
 `nbrain weekly` prints this week's message; `nbrain weekly --send` sends it now.
 
@@ -166,7 +166,6 @@ Once a week, at the first tick from 09:00 on Sunday, ingest sends a message thro
 | `curator_corrections` | every minute | Corrections into the profile, records, cards and now |
 | `curator_nightly` | 03:30 | The owner's own words into the profile |
 | `now` | 05:30 | `now.md` rewritten |
-| `eval` | Sunday after 04:00 | The retrieval eval, when a question file exists; the first morning after a missed week |
 | `weekly` | Sunday from 09:00 | The Sunday message |
 | `memory_skills` | every minute | Skills and styles into search |
 | `memory_pages` | every minute | Agents' own pages into search; deleted pages out |
@@ -220,4 +219,4 @@ A style becomes the default only when you say so; the brief points to it for scr
 { "questions": [{ "id": "saved-1", "category": "saved", "query": "how much did context per chunk cut retrieval failures", "facts": ["49%"] }] }
 ```
 
-Results land in `$BRAIN_HOME/eval/recall-<time>.json`, and the Sunday message reports the score. With `$BRAIN_HOME/eval/memory-v2.json` (or `EVAL_QUESTIONS`) in place, ingest runs it every Sunday after 04:00.
+Run `nbrain eval` to check search against `$BRAIN_HOME/eval/memory-v2.json` or `EVAL_QUESTIONS`. Results go to `$BRAIN_HOME/eval/recall-<time>.json`.

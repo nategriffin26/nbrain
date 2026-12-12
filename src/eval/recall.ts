@@ -1,14 +1,11 @@
 // Recall checks every expected fact against the same ten results agents see. Misses name the stage that lost the answer.
 // A question the record cannot answer (`absent`: a false premise, a thing that never happened) passes only when search
 // says nothing strong: an honest "nothing" is what the asker needs, and a confident wrong hit is the failure.
-// The owner's question file and recall-<date>.json live in BRAIN_HOME/eval; the weekly checkup reads the eval cursor.
-import { existsSync } from "node:fs";
-import { readFile, writeFile } from "node:fs/promises";
+// The owner's question file and recall-<date>.json live in BRAIN_HOME/eval.
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import pg, { type Pool } from "pg";
 import { BRAIN_HOME } from "../config.js";
-import { cursorFailed, cursorOk, readCursor } from "../events/store.js";
 import { renderResults, search, type SearchInput, type SearchResult } from "../memory/search.js";
-import { localTime } from "../time.js";
 
 /** `filters` are part of the question ("… in 2025" with from/to): a question asked without them is a different one. */
 export interface Question { id: string; category: string; set?: string; query: string; expected?: string[]; facts?: string[]; absent?: boolean; filters?: Pick<SearchInput, "person" | "source" | "from" | "to"> }
@@ -108,39 +105,16 @@ export function summarize(all: readonly Result[]) {
 }
 
 const QUESTIONS = process.env.EVAL_QUESTIONS ?? `${BRAIN_HOME}/eval/memory-v2.json`;
-const CURSOR = "eval";
-const DAY = 86_400_000;
 
-interface Score { at: string; ok: number; n: number }
-
-/** Run the eval over `file`, write recall-<time>.json and record the score for the weekly checkup. */
-export async function evaluate(pool: Pool, file = QUESTIONS) {
+async function evaluate(pool: Pool, file = QUESTIONS) {
   const { questions } = JSON.parse(await readFile(file, "utf8")) as { questions: Question[] };
   const results = await runRecall(pool, questions);
   const summary = summarize(results);
   const out = `${BRAIN_HOME}/eval/recall-${new Date().toISOString().slice(0, 16).replace(/[:T]/g, "-")}.json`;
   // The question file is provenance, not a result.
+  await mkdir(`${BRAIN_HOME}/eval`, { recursive: true });
   await writeFile(out, JSON.stringify({ summary, questions: file, results }, null, 1));
-  await cursorOk(pool, CURSOR, JSON.stringify({ at: new Date().toISOString(), ok: summary.ok, n: summary.n } satisfies Score));
   return { summary, results, out };
-}
-
-/** Due once a week: the first tick after 04:00 local on a Sunday, or the first morning once the last run is more than
- *  eight days old (a missed Sunday); never before 04:00. */
-export function evalDue(last: number | undefined, now: number): boolean {
-  const local = localTime(now);
-  if (Number(local.slice(11, 13)) < 4) return false;
-  if (last === undefined) return true;
-  const sunday = new Date(`${local.slice(0, 10)}T12:00:00Z`).getUTCDay() === 0;
-  return sunday ? localTime(last).slice(0, 10) !== local.slice(0, 10) : now - last > 8 * DAY;
-}
-
-/** The weekly run; without a question file there is nothing to run. */
-export async function evalWeekly(pool: Pool, now = Date.now()): Promise<void> {
-  if (!existsSync(QUESTIONS)) return;
-  const last = await readCursor(pool, CURSOR).then(text => (text ? Date.parse((JSON.parse(text) as Score).at) : undefined));
-  if (!evalDue(last, now)) return;
-  await evaluate(pool).catch(async error => { await cursorFailed(pool, CURSOR, error); throw error; });
 }
 
 export async function evalCommand(args: string[]): Promise<void> {

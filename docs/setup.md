@@ -104,7 +104,7 @@ All in `$BRAIN_HOME/env`; [`env.example`](../env.example) has each one with a co
 | `BRAIN_PROFILE`, `ASSISTANT_MEMORY` | `on`, | `off` runs the brain as records only: no brief or correct tool, curator or now.md; the Sunday message stays, without Profile changes; agents are told to read `ASSISTANT_MEMORY`, the assistant's own memory file (required when off) |
 | `YTDLP_BIN`, `XURL_BIN` | `yt-dlp`, `xurl` | Reader binaries |
 | `PAGE_READER` | | The rendering page reader |
-| `EVAL_QUESTIONS` | `$BRAIN_HOME/eval/memory-v2.json` | The weekly eval's question file |
+| `EVAL_QUESTIONS` | `$BRAIN_HOME/eval/memory-v2.json` | Default question file for `nbrain eval` |
 | `RESTIC_REPOSITORY`, `RESTIC_PASSWORD_FILE` | `$BRAIN_HOME/restic-password` | Backups |
 | `BACKUP_PATHS`, `BACKUP_HOST` | | More paths to back up; the snapshot's host name |
 | `PG_CONTAINER` | `nbrain-postgres-1` in `env.example` | The Postgres container `bin/backup.sh` dumps |

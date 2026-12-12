@@ -12,7 +12,6 @@ import { pollMessages } from "./connectors/messages.js";
 import { pollOmp } from "./connectors/omp.js";
 import { pollX } from "./connectors/x.js";
 import { applyCorrections, nightly } from "./curator.js";
-import { evalWeekly } from "./eval/recall.js";
 import { captureCards } from "./library/capture.js";
 import { triageCards } from "./library/cards.js";
 import { indexEvents } from "./memory/events.js";
@@ -55,8 +54,6 @@ LOOPS.push(
   // a library card for each new bookmark and save (one model call each), then a screenshot for each design reference
   { name: "library_triage", every: MINUTE, run: () => triageCards(pool, Date.now() + 4 * MINUTE) },
   { name: "library_capture", every: 5 * MINUTE, run: () => captureCards(pool, Date.now() + 4 * MINUTE) },
-  // the retrieval eval, early Sunday (or the first morning after a missed week)
-  { name: "eval", every: 10 * MINUTE, run: () => evalWeekly(pool) },
   // skills and styles saved in the context repo (or edited by hand), searchable within a minute
   { name: "memory_skills", every: MINUTE, run: () => indexSkills(pool) },
   // agents' own pages (AGENT_PAGES): a page rewritten or deleted is searchable as it now stands within a minute
