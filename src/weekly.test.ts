@@ -1,9 +1,8 @@
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { afterEach, expect, it, vi } from "vitest";
 import { readCursor } from "./events/store.js";
 import { clef, embedding, fakeModels, notPulled, refused, restoreFetch, serverError } from "./testai.js";
 import { freshDatabase } from "./testdb.js";
-import { modelsLine, recallLine, weeklyTick } from "./weekly.js";
+import { modelsLine, weeklyTick } from "./weekly.js";
 
 vi.hoisted(() => {
   process.env.BRAIN_HOME = "/tmp/nbrain-fixes/home-weekly";
@@ -31,16 +30,6 @@ it("bug: a dead judge went unnoticed (search quietly falls back to fused rank), 
   fakeModels(({ body }) => embedding(body.text!, () => unit));
   delete process.env.CLOUDFLARE_ACCOUNT_ID;
   expect(await modelsLine()).toBe("- Search judge did not answer (CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_API_TOKEN not set): search is running without it.");
-});
-
-it("bug: the score line had no place for questions with no answer; it gives both numbers, and only recall for older runs", async () => {
-  const dir = `${process.env.BRAIN_HOME}/eval`;
-  rmSync(dir, { recursive: true, force: true });
-  mkdirSync(dir, { recursive: true });
-  writeFileSync(`${dir}/recall-2026-10-18-09-00.json`, JSON.stringify({ summary: { ok: 124, n: 172 } }));
-  expect(await recallLine()).toBe("- Recall: 124 of 172 found on Sun, Oct 18.");
-  writeFileSync(`${dir}/recall-2026-10-25-09-00.json`, JSON.stringify({ summary: { ok: 128, n: 172, abstain: { ok: 18, n: 19 } } }));
-  expect(await recallLine()).toBe("- Recall: 128 of 172 found on Sun, Oct 25, 124 of 172 the week before. 18 of 19 questions with no answer got nothing strong.");
 });
 
 it.runIf(!!process.env.TEST_DATABASE_URL)("bug: with BRAIN_NOTIFY unset the Sunday tick threw every time and never marked the week; it logs the message once and marks it", async () => {

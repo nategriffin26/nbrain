@@ -1,9 +1,7 @@
 // The Sunday message (09:00 local, once a week): the week's profile changes (profile layer only), each with the id that
 // takes it back, the library digest, and a short checkup, sent to the owner through notify. Plain lines a phone shows whole.
-import { readdir, readFile } from "node:fs/promises";
 import pg, { type Pool } from "pg";
-import * as z from "zod";
-import { ASSISTANT, BRAIN_HOME, OWNER, PROFILE_ON, ZONE } from "./config.js";
+import { ASSISTANT, OWNER, PROFILE_ON, ZONE } from "./config.js";
 import { git } from "./context/git.js";
 import { NOT_PRIVATE } from "./curator.js";
 import { cursorOk, readCursor } from "./events/store.js";
@@ -31,22 +29,6 @@ async function profileChanges(since: Date): Promise<string[]> {
     const undone = /^undo ([0-9a-f]+)$/.exec(correction[1]!);
     return [`- ${undone ? `Took back ${undone[1]}` : correction[1]} (asked by ${author}) · ${id}`];
   });
-}
-
-/** The recall eval's latest score beside the one a week before it, and how many questions with no answer got nothing
- *  strong, from $BRAIN_HOME/eval/recall-<time>.json. */
-export async function recallLine(): Promise<string | undefined> {
-  const names = (await readdir(`${BRAIN_HOME}/eval`).catch(() => [] as string[])).filter(name => /^recall-\d{4}-\d{2}-\d{2}/.test(name)).sort();
-  const Run = z.object({ summary: z.object({ ok: z.number(), n: z.number(), abstain: z.object({ ok: z.number(), n: z.number() }).optional() }) });
-  const runs = await Promise.all(names.map(async name => ({
-    at: Date.parse(`${name.slice(7, 17)}T12:00:00Z`),
-    summary: Run.parse(JSON.parse(await readFile(`${BRAIN_HOME}/eval/${name}`, "utf8"))).summary,
-  })));
-  const latest = runs.at(-1);
-  if (!latest) return undefined;
-  const before = runs.filter(run => run.at <= latest.at - 6 * DAY).at(-1);
-  const abstain = latest.summary.abstain;
-  return `- Recall: ${latest.summary.ok} of ${latest.summary.n} found on ${shortDay(latest.at)}${before ? `, ${before.summary.ok} of ${before.summary.n} the week before` : ""}.${abstain ? ` ${abstain.ok} of ${abstain.n} questions with no answer got nothing strong.` : ""}`;
 }
 
 /** Why search's two models failed a one-line call, nothing when they answered: the judge on Workers AI (not set is a
@@ -91,13 +73,12 @@ export async function weeklyMessage(pool: Pool, now = new Date()): Promise<strin
   const { rows: [backlog] } = await pool.query<{ n: number }>(
     `SELECT count(*)::int AS n FROM memory.items i WHERE i.source = ANY($1) AND ${NOT_PRIVATE}
        AND NOT EXISTS (SELECT 1 FROM memory.cards c WHERE c.item_id = i.id) AND NOT EXISTS (SELECT 1 FROM memory.uncarded u WHERE u.item_id = i.id)`, [CARD_SOURCES]);
-  const [score, models] = await Promise.all([recallLine(), modelsLine()]);
+  const models = await modelsLine();
   return [
     `Your brain this week, ${shortDay(now.getTime())}`,
     ...(PROFILE_ON ? [["Profile changes", ...(changes.length ? [...changes, `To take one back, tell ${ASSISTANT} "undo <id>".`] : ["None this week."])].join("\n")] : []),
     ["Library", (await libraryDigest(pool, now)).trim()].join("\n"),
     ["Checkup",
-      ...(score ? [score] : []),
       stale.length ? `- Connectors behind: ${stale.join("; ")}.` : "- Every connector read in the last day.",
       models,
       ...(backlog!.n ? [`- ${backlog!.n} bookmarks and saves still to card.`] : []),
