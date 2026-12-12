@@ -9,7 +9,8 @@ import { OWNER } from "../config.js";
 import { chunkBody, cleanText, sha256 } from "./text.js";
 import { redactValue } from "../sessions/redact.js";
 
-export const EMBED_MODEL = process.env.EMBED_MODEL ?? "qwen3-embedding:0.6b";
+const QWEN = "qwen3-embedding:0.6b";
+export const EMBED_MODEL = process.env.EMBED_MODEL ?? QWEN;
 const EMBED_URL = process.env.EMBED_URL;
 /** Who answers embedding calls, for the messages that name it. */
 export const EMBEDDER = EMBED_URL ? new URL(EMBED_URL).host : "Ollama";
@@ -19,6 +20,9 @@ const IN_FLIGHT = 2;
 /** The most one embedding input carries. */
 const EMBED_CHARS = 2000;
 const QUERY_INSTRUCTION = `Instruct: Given a question ${OWNER.name} asks about ${OWNER.their} own texts, emails, saved posts, records, calendar and chats, find the ones that answer it\nQuery: `;
+// Reserve space for the longest input instead of the full model context. Qwen's byte tokenizer
+// needs at most three bytes per UTF-16 unit, plus the query prefix and boundary tokens.
+const EMBED_CONTEXT = 2 ** Math.ceil(Math.log2(3 * EMBED_CHARS + Buffer.byteLength(QUERY_INSTRUCTION) + 2));
 const Embeddings = z.object({ embeddings: z.array(z.array(z.number())) });
 const OpenAIEmbeddings = z.object({ data: z.array(z.object({ index: z.number(), embedding: z.array(z.number()) })) });
 /** An urgent embedding's deadline, every batch together: a warm query takes ~0.09 s, but Ollama unloads an idle model and
@@ -27,7 +31,9 @@ const URGENT_MS = 6000;
 
 async function ollama(input: string[], signal: AbortSignal): Promise<number[][]> {
   const response = await fetch(`${process.env.OLLAMA_URL ?? "http://127.0.0.1:11434"}/api/embed`, {
-    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ model: EMBED_MODEL, input, dimensions: 1024, truncate: true }), signal,
+    method: "POST", headers: { "content-type": "application/json" }, signal,
+    body: JSON.stringify({ model: EMBED_MODEL, input, dimensions: 1024, truncate: true,
+      options: EMBED_MODEL === QWEN ? { num_ctx: EMBED_CONTEXT } : undefined }),
   });
   if (!response.ok) throw new Error(`Ollama embed: ${response.status} ${(await response.text()).slice(0, 200)}`);
   return Embeddings.parse(await response.json()).embeddings;
