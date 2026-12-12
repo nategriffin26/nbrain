@@ -98,13 +98,18 @@ async function calendarRecords(pool: Pool): Promise<void> {
   );
 }
 
-/** What makes two records the same thing: an order or booking by its reference, a bill or payment by org, amount and day. */
-function sameAs(type: string, row: { org: string | null; ref: string | null; amount: number | null; due: string | null; paid: string | null }): string | null {
+/** A named receipt distinguishes equal payments on the same day. Body-only references may instead
+ *  identify different notices of the same charge (for example, an activation and its receipt). */
+function sameAs(row: Extracted, title: string): string | null {
   const org = row.org?.toLowerCase().trim();
   if (!org) return null;
-  if ((type === "order" || type === "appointment") && row.ref) return `${type}|${org}|${row.ref.toLowerCase()}`;
-  if (type === "bill" && row.amount !== null && row.due) return `bill|${org}|${row.amount}|${row.due}`;
-  if (type === "payment" && row.amount !== null && row.paid) return `payment|${org}|${row.amount}|${row.paid}`;
+  const ref = row.ref?.trim().replace(/^#\s*/, "").toLowerCase();
+  if ((row.kind === "order" || row.kind === "appt") && ref) return `${TYPES[row.kind]}|${org}|${ref}`;
+  if (row.kind === "due" && row.amount !== null && row.due_date) return `bill|${org}|${row.amount}|${row.due_date}`;
+  if (row.kind === "paid" && row.amount !== null && row.paid_date) {
+    const key = `payment|${org}|${row.amount}|${row.paid_date}`;
+    return ref && title.toLowerCase().includes(ref) ? `${key}|${ref}` : key;
+  }
   return null;
 }
 
@@ -130,7 +135,7 @@ interface Candidate { id: string; hash: string; source: string; at: Date; sender
  */
 async function writeRecord(pool: Pool, item: Candidate, read: Extracted | undefined, model: string): Promise<void> {
   const id = `rec:${item.id}`;
-  const key = read ? sameAs(TYPES[read.kind], { org: read.org, ref: read.ref, amount: read.amount, due: read.due_date, paid: read.paid_date }) : null;
+  const key = read ? sameAs(read, item.title) : null;
   const db = await pool.connect();
   try {
     await db.query("BEGIN");
@@ -145,7 +150,8 @@ async function writeRecord(pool: Pool, item: Candidate, read: Extracted | undefi
           `INSERT INTO memory.records (id, item_id, type, org, title, amount, currency, due_at, paid_at, start_at, status, ref, at, extractor, same_as)
            VALUES ($1, $2, $3, $4, $5, $6, $7, ($8::date)::timestamp AT TIME ZONE '${ZONE}', ($9::date)::timestamp AT TIME ZONE '${ZONE}', ($10::timestamp) AT TIME ZONE '${ZONE}', $11, $12, $13, $14, $15)
            ON CONFLICT (id) DO UPDATE SET type = excluded.type, org = excluded.org, title = excluded.title, amount = excluded.amount, currency = excluded.currency, due_at = excluded.due_at, paid_at = excluded.paid_at,
-             start_at = excluded.start_at, status = excluded.status, ref = excluded.ref, at = excluded.at, extractor = excluded.extractor, same_as = excluded.same_as`,
+             start_at = excluded.start_at, status = excluded.status, ref = excluded.ref, at = excluded.at, extractor = excluded.extractor, same_as = excluded.same_as,
+             supersedes = NULL, superseded_by = NULL`,
           [id, item.id, TYPES[read.kind], read.org, item.title || item.body.slice(0, 80).replace(/\s+/g, " "), read.amount, read.amount === null ? null : "USD", read.due_date, read.paid_date, read.starts_at, STATUSES[read.kind], read.ref, item.at, `extraction:${model}`, key],
         );
       }

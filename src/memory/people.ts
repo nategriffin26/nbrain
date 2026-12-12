@@ -34,7 +34,7 @@ export async function personPage(pool: Pool, id: string): Promise<string | undef
     pool.query<{ id: string; at: string; body: string }>(
       `SELECT i.id, i.at, i.body FROM memory.items i JOIN memory.item_people p ON p.item_id = i.id WHERE p.person_id = $1 AND i.source = 'note' AND ${visibleSql("i")} ORDER BY i.at DESC LIMIT ${FACTS}`, [id]),
     pool.query<{ id: string; at: string; type: string; org: string | null; title: string; amount: string | null; status: string | null; ref: string | null; due_at: string | null; start_at: string | null }>(
-      `SELECT r.id, r.at, r.type, r.org, r.title, r.amount, r.status, r.ref, r.due_at, r.start_at FROM memory.records r JOIN memory.items i ON i.id = r.item_id
+      `SELECT r.item_id AS id, r.at, r.type, r.org, r.title, r.amount, r.status, r.ref, r.due_at, r.start_at FROM memory.records r JOIN memory.items i ON i.id = r.item_id
        WHERE r.superseded_by IS NULL AND r.type IN ('bill', 'payment', 'order', 'appointment') AND (r.people ? $1 OR lower(r.org) = ANY($2)) AND ${visibleSql("i")}
        ORDER BY r.at DESC LIMIT ${RECORDS}`, [id, await ownNames(pool, person)]),
     // what they sent, and what the owner sent them

@@ -131,6 +131,36 @@ it.runIf(!!process.env.TEST_DATABASE_URL)("bug: a write that failed after deleti
   } finally { await pool.end(); }
 }, 60_000);
 
+it.runIf(!!process.env.TEST_DATABASE_URL)("a changed record with no grouping key no longer hides behind the following notice", async () => {
+  const pool = await threeNotices("records_no_key");
+  try {
+    answers.set(BODIES.b, '{"kind":"due","org":"Acme","amount":20}');
+    await reread(pool, "b");
+    await extractRecords(pool, later());
+    expect(await rows(pool)).toEqual([
+      { id: "rec:a", supersedes: null, superseded_by: "rec:c", amount: 10 },
+      { id: "rec:b", supersedes: null, superseded_by: null, amount: 20 },
+      { id: "rec:c", supersedes: "rec:a", superseded_by: null, amount: 10 },
+    ]);
+  } finally { await pool.end(); }
+});
+
+it.runIf(!!process.env.TEST_DATABASE_URL)("distinct numbered receipts count separately at the same price on the same day, but a resend counts once", async () => {
+  const { pool } = await freshDatabase("records_receipts");
+  try {
+    for (const [id, ref] of [["a", "AB-100"], ["b", "AB-200"], ["c", "#AB-100"]] as const) {
+      const body = `Payment confirmation ${ref}`;
+      await pool.query(`INSERT INTO memory.items (id, source, kind, title, at, body, hash, origin)
+        VALUES ($1, 'gmail', 'message', $2, '2026-10-01', $3, $1, 'event')`, [id, `Receipt ${ref}`, body]);
+      answers.set(body, JSON.stringify({ kind: "paid", org: "Shop", amount: 4, paid_date: "2026-10-01", ref }));
+    }
+    await extractRecords(pool, later());
+    expect((await pool.query("SELECT item_id, amount::float FROM memory.records WHERE superseded_by IS NULL ORDER BY item_id")).rows).toEqual([
+      { item_id: "b", amount: 4 }, { item_id: "c", amount: 4 },
+    ]);
+  } finally { await pool.end(); }
+});
+
 it.runIf(!!process.env.TEST_DATABASE_URL)("bug: workers re-reading one chain at once interleaved their relinks; a write waits for the chain's lock, then relinks", async () => {
   const pool = await threeNotices("records_lock");
   const holder = await pool.connect();
