@@ -24,7 +24,7 @@ async function fixture(): Promise<{ options: ArchiveOptions; sourcePath: string;
 
 async function collect(options: ArchiveOptions, known?: ReadonlyMap<string, string>): Promise<ArchivedSession[]> {
   const found: ArchivedSession[] = [];
-  for await (const archived of archiveSessions(options, known)) found.push(archived);
+  for await (const archived of archiveSessions(options, source => known?.get(source.originalPath) === source.sourceFingerprint)) found.push(archived);
   return found;
 }
 
