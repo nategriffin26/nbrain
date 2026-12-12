@@ -62,6 +62,8 @@ What comes back is built to be read honestly:
 - **People.** `person` keeps only items that person sent or received, matched by person record, not by name text. Similar names stay separate people; a half-remembered name finds the closest ones, marked `close`.
 - **Private.** Items and threads marked with `private` are left out of search, and `fetch` refuses them, unless a life-scope caller passes `private: true`. Verification codes are left out unless the query asks for a code.
 
+Pass a result's `chunk` to `fetch` to open its quote, including the end of a passage that crosses a page break. To read a document in order, pass its `id` and a zero-based page number. The first page includes the outline.
+
 `fetch` opens one result (or `<id>#<chunk>`) in 8 KB pages with the people on it and the neighbouring messages of its thread; it also opens a library card (`card:…`), the profile (`profile`) or now (`now`). `changes` lists what arrived since a time ("yesterday", "this morning", "3 days ago", "Monday" for the most recent one, a date), newest first, grouped by thread, with a count per source. `person` answers who someone is. `sql` runs one read-only `SELECT` over schema `memory` as a role that can read nothing else; it is the way to count, sum or pick the latest.
 
 ### Session recall

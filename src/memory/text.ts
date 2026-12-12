@@ -79,7 +79,7 @@ export function chunkBody(body: string): Chunk[] {
  *  the window nearest `near`, the offset of the chunk search matched), opening a little before the first; at `near` when
  *  none is there. A word counts where a word starts. A cut through an emoji is mended (a lone surrogate can fail a model
  *  call, and once failed a whole search). */
-export function quoteOf(text: string, words: readonly string[], chars: number, near = 0): string {
+export function quoteWindow(text: string, words: readonly string[], chars: number, near = 0): { start: number; quote: string } {
   text = cleanText(text);
   const folded = fold(text);
   const lead = Math.round(chars / 5);
@@ -104,7 +104,11 @@ export function quoteOf(text: string, words: readonly string[], chars: number, n
     else uses.set(marks[first]!.word, left);
   }
   const cut = text.slice(best.at, best.at + chars).replace(/\s+/g, " ").trim();
-  return `${best.at > 0 ? "…" : ""}${cut}${best.at + chars < text.length ? "…" : ""}`.toWellFormed();
+  return { start: best.at, quote: `${best.at > 0 ? "…" : ""}${cut}${best.at + chars < text.length ? "…" : ""}`.toWellFormed() };
+}
+
+export function quoteOf(text: string, words: readonly string[], chars: number, near = 0): string {
+  return quoteWindow(text, words, chars, near).quote;
 }
 
 // ── dates the query names ──

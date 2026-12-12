@@ -18,7 +18,7 @@ import { ASSISTANT, OWNER, ZONE } from "../config.js";
 import { CallerError } from "../errors.js";
 import { runModel, workersAiSet } from "../workers-ai.js";
 import { embed } from "./store.js";
-import { cleanText, type DateMention, dateMention, fold, foldHandle, quoteOf, queryWords } from "./text.js";
+import { cleanText, type DateMention, dateMention, fold, foldHandle, quoteOf, quoteWindow, queryWords } from "./text.js";
 import { type Reach, reachSql } from "../mcp/types.js";
 
 /** `judge: false` skips the judge; search keeps it (on the recall eval it found 124 of 172 against 120 without, where
@@ -398,14 +398,11 @@ export async function search(pool: Pool, input: SearchInput, now = new Date()): 
   const strong = (row: HitRow) => strengths.get(row.id)!;
   candidates.sort((a, b) => Number(strong(b) === "strong") - Number(strong(a) === "strong"));
   const entries = await groupHits(pool, candidates, talk, limit, input.private, includeCodes);
-  const results = entries.map(({ row, lines, more, folded }): Result => {
-    const text = body.get(row.item_id) ?? row.text;
+  const results = await renderHits(pool, entries, words, row => {
     const record = body.get(best.get(row.item_id)?.record ?? "");
     return {
-      id: row.item_id, chunk: `${row.item_id}#${row.part}`, title: row.title, date: row.at.toISOString(), who: row.who, source: row.source, kind: row.kind,
-      strength: strong(row), ...(more ? { more } : {}), ...(folded.length > 1 ? { folded } : {}),
-      ...(row.url ? { url: row.url } : {}), ...(row.context ? { context: row.context } : {}), ...(record ? { record: recordLine(record) } : {}),
-      quote: lines ? renderTalk(lines, row, words) : quoteOf(text === "" ? row.title : text, words, QUOTE_CHARS, body.has(row.item_id) ? row.start_at : 0),
+      text: body.get(row.item_id) ?? row.text, strength: strong(row),
+      ...(row.context ? { context: row.context } : {}), ...(record ? { record: recordLine(record) } : {}),
       why: Object.keys(sets).filter(name => sets[name]!.has(row.item_id)).join(" · "),
     };
   });
@@ -478,23 +475,46 @@ async function exactSearch(pool: Pool, input: SearchInput, where: string, sql: S
   const candidates = rows.map(row => ({ ...row, at: new Date(row.at) }));
   const talk = await conversations(pool, candidates.filter(row => row.thread !== null && (row.source === "imessage" || row.source === "chat" && row.origin === "context")).map(row => row.item_id), input.private, includeCodes);
   const entries = await groupHits(pool, candidates, talk, limit, input.private, includeCodes);
-  const results = entries.map(({ row, lines, more, folded }): Result => ({
-    id: row.item_id, chunk: `${row.item_id}#${row.part}`, title: row.title, date: row.at.toISOString(), who: row.who, source: row.source, kind: row.kind,
-    strength: "strong", ...(more ? { more } : {}), ...(folded.length > 1 ? { folded } : {}), ...(row.url ? { url: row.url } : {}),
-    quote: lines ? renderTalk(lines, row, [], input.query) : exactQuote(row.text, input.query) ?? exactQuote(row.title, input.query) ?? "",
-    why: "exact",
-  }));
+  const results = await renderHits(pool, entries, [], row => ({ text: row.text, strength: "strong", why: "exact" }), input.query);
   const ids = candidates.map(row => row.item_id);
   return { results, ...(results.length ? {} : { nothing_strong: true }), channels: { exact: candidates.length },
     ...(input.trace ? { trace: { channels: { exact: ids }, fused: ids } } : {}) };
 }
 
-function exactQuote(text: string, query: string): string | undefined {
+/** A ranked chunk and the best quote in its document need not even be on the same page.
+ *  Resolve the quote's offset to a stored chunk, once for the whole result set. */
+async function renderHits(pool: Pool, entries: HitGroup[], words: string[],
+  describe: (row: HitRow) => Pick<Result, "strength" | "why" | "record" | "context"> & { text: string }, exact?: string): Promise<Result[]> {
+  const offsets = new Map<string, number>();
+  const results = entries.map(({ row, lines, more, folded }): Result => {
+    const { text: document, ...details } = describe(row);
+    const text = lines?.find(line => line.id === row.item_id)?.body ?? document;
+    const passage = exact === undefined ? quoteWindow(text || row.title, words, QUOTE_CHARS, row.start_at)
+      : exactQuote(text, exact) ?? exactQuote(row.title, exact) ?? { quote: "", start: 0 };
+    if (text.length > PAGE_CHARS) offsets.set(row.item_id, passage.start);
+    return {
+      id: row.item_id, chunk: row.item_id, title: row.title, date: row.at.toISOString(), who: row.who, source: row.source, kind: row.kind,
+      ...details, quote: lines ? renderTalk(lines, row, passage.quote) : passage.quote,
+      ...(row.url ? { url: row.url } : {}), ...(more ? { more } : {}), ...(folded.length > 1 ? { folded } : {}),
+    };
+  });
+  if (offsets.size) {
+    const { rows } = await pool.query<{ id: string; part: number }>(
+      `SELECT DISTINCT ON (hit.id) hit.id, c.part FROM unnest($1::text[], $2::int[]) hit(id, pos)
+       JOIN memory.chunks c ON c.item_id = hit.id AND c.start_at <= hit.pos
+       ORDER BY hit.id, c.start_at DESC`, [[...offsets.keys()], [...offsets.values()]]);
+    const parts = new Map(rows.map(row => [row.id, row.part]));
+    for (const hit of results) if (parts.has(hit.id)) hit.chunk = `${hit.id}#${parts.get(hit.id)}`;
+  }
+  return results;
+}
+
+function exactQuote(text: string, query: string): { start: number; quote: string } | undefined {
   const match = new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "iu").exec(text);
   if (!match) return undefined;
   const start = Math.max(0, match.index - Math.round(QUOTE_CHARS / 5));
   const end = Math.max(start + QUOTE_CHARS, match.index + match[0].length);
-  return `${start ? "…" : ""}${cleanText(text.slice(start, end)).replace(/\s+/g, " ").trim()}${end < text.length ? "…" : ""}`.toWellFormed();
+  return { start, quote: `${start ? "…" : ""}${cleanText(text.slice(start, end)).replace(/\s+/g, " ").trim()}${end < text.length ? "…" : ""}`.toWellFormed() };
 }
 
 /** The chunks' text and their items' title, date and who: "<owner> to Sam", "Bank Alerts", "@example". */
@@ -538,11 +558,11 @@ async function span(pool: Pool, hit: HitRow, from: Date, to: Date, privateItems 
 
 /** A conversation as short lines, "9:14 AM Sam: …" (with the day when it is not the hit's); the hit's own line quotes its
  *  best window. A neighbour Messages kept no text for (an attachment, "�") is left out. */
-function renderTalk(lines: readonly Line[], hit: HitRow, words: readonly string[], exact?: string): string {
+function renderTalk(lines: readonly Line[], hit: HitRow, quote: string): string {
   const day = (at: Date) => at.toLocaleDateString("en-US", { timeZone: ZONE, month: "short", day: "numeric" });
   return lines.filter(line => line.id === hit.item_id || !/^[\s\uFFFC\uFFFD]*$/.test(line.body)).map(line => {
-    const flat = cleanText(line.body).replace(/\s+/g, " ").trim();
-    const text = line.id === hit.item_id ? (exact === undefined ? quoteOf(flat, words, QUOTE_CHARS) : exactQuote(line.body, exact) ?? exactQuote(hit.title, exact) ?? quoteOf(flat, [], QUOTE_CHARS)) : flat.length > TEXT_CHARS ? `${flat.slice(0, TEXT_CHARS).trimEnd()}…`.toWellFormed() : flat;
+    const flat = line.id === hit.item_id ? quote : cleanText(line.body).replace(/\s+/g, " ").trim();
+    const text = line.id !== hit.item_id && flat.length > TEXT_CHARS ? `${flat.slice(0, TEXT_CHARS).trimEnd()}…`.toWellFormed() : flat;
     return `${day(line.at) === day(hit.at) ? "" : `${day(line.at)}, `}${line.at.toLocaleTimeString("en-US", { timeZone: ZONE, hour: "numeric", minute: "2-digit" })} ${line.who || "?"}: ${text}`;
   }).join("\n");
 }
@@ -557,7 +577,7 @@ function recordLine(body: string): string {
 export function renderResults(results: readonly Result[]): string {
   if (results.length === 0) return "";
   const day = (iso: string) => new Date(iso).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
-  return `Record (verbatim; fetch <id> opens one; sql counts across the record):\n${results.map(hit =>
+  return `Record (verbatim; fetch the pointer in parentheses to open the quote; sql counts across the record):\n${results.map(hit =>
     [`[${hit.strength} · ${day(hit.date)} · ${hit.source}${hit.who ? ` · ${hit.who}` : ""}${hit.more ? ` · ${hit.more} more` : ""}] ${hit.title} (${hit.chunk})`, hit.context, hit.record ? `Record: ${hit.record}` : "", hit.url, hit.quote,
       ...(hit.folded ?? []).map(item => `  ${day(item.date)} · ${item.title} (${item.id})`)].filter(Boolean).join("\n")).join("\n\n")}`;
 }
@@ -573,23 +593,28 @@ export async function read(pool: Pool, id: string, page?: number, access: { priv
   const privateItems = access.private === true && access.life === true;
   const { rows: [item] } = await pool.query(`SELECT * FROM memory.items i WHERE i.id = $1 ${privateItems ? "" : `AND ${visibleSql("i")}`}`, [itemId]);
   if (!item) throw new CallerError(`Nothing in memory has id ${itemId}.`);
-  const pages: { start: number; text: string }[] = [];
-  for (let start = 0; ; ) {
-    if (item.body.length - start <= PAGE_CHARS) { pages.push({ start, text: item.body.slice(start) }); break; }
+  const pages = [0];
+  for (let start = 0; item.body.length - start > PAGE_CHARS;) {
     const cut = item.body.lastIndexOf("\n", start + PAGE_CHARS);
-    const end = cut > start + PAGE_CHARS / 2 ? cut + 1 : start + PAGE_CHARS;
-    pages.push({ start, text: item.body.slice(start, end) });
-    start = end;
+    start = cut > start + PAGE_CHARS / 2 ? cut + 1 : start + PAGE_CHARS;
+    if (/[\uDC00-\uDFFF]/.test(item.body[start])) start--;
+    pages.push(start);
   }
-  const { rows: chunks } = await pool.query<{ part: number; start_at: number; heading: string }>("SELECT part, start_at, heading FROM memory.chunks WHERE item_id = $1 ORDER BY part", [itemId]);
-  if (match && !chunks.some(chunk => chunk.part === Number(match[2]))) throw new CallerError(`No chunk ${id.trim()} is available.`);
-  const at = page ?? (match ? Math.max(0, pages.findLastIndex(each => each.start <= (chunks.find(chunk => chunk.part === Number(match[2]))?.start_at ?? 0))) : 0);
+  const outline = !match && !page && pages.length > 1 && !(item.kind === "message" && item.thread);
+  const chunks = match || outline ? (await pool.query<{ part: number; start_at: number; end_at: number; heading: string }>(
+    "SELECT part, start_at, end_at, heading FROM memory.chunks WHERE item_id = $1 AND ($2::text IS NULL OR part::text = $2) ORDER BY part",
+    [itemId, match ? String(Number(match[2])) : null])).rows : [];
+  const target = match ? chunks[0] : undefined;
+  if (match && !target) throw new CallerError(`No chunk ${id.trim()} is available.`);
+  const at = page ?? (target ? pages.findLastIndex(start => start <= target.start_at) : 0);
   if (!Number.isInteger(at) || at < 0 || at >= pages.length) throw new CallerError(`${itemId} has ${pages.length} page${pages.length === 1 ? "" : "s"} (0-based).`);
+  // Include the rest of a cited passage across a page break. Explicit pages stay disjoint.
+  const end = Math.max(pages[at + 1] ?? item.body.length, target && page === undefined ? target.end_at + QUOTE_CHARS : 0);
   const { rows: people } = await pool.query<{ role: string; name: string }>("SELECT r.role, p.name FROM memory.item_people r JOIN memory.people p ON p.id = r.person_id JOIN memory.items i ON i.id = r.item_id WHERE r.item_id = $1 AND NOT (r.role = 'sender' AND p.kind = 'person' AND i.source = 'imessage' AND i.sender ~ '^[0-9]{1,6}$') ORDER BY r.role, p.name", [itemId]);
   const result: Record<string, unknown> = {
     id: item.id, title: item.title || item.thread_title || item.source, source: item.source, kind: item.kind, date: item.at, url: item.url ?? undefined,
     from: item.from_me ? OWNER.name : item.sender_name ?? item.sender ?? undefined, people: people.map(each => `${each.name} (${each.role})`),
-    text: cleanText(pages[at]!.text), page: at, pages: pages.length,
+    text: cleanText(item.body.slice(pages[at], end)).toWellFormed(), page: at, pages: pages.length,
   };
   if (item.kind === "message" && item.thread) {
     // texts: the same chat within a day; else at least the message before and after
@@ -597,6 +622,10 @@ export async function read(pool: Pool, id: string, page?: number, access: { priv
     const near = async (cmp: "<" | ">", dir: "DESC" | "ASC") => (await pool.query(`SELECT id, at, from_me, sender_name, sender, left(body, 300) AS text FROM memory.items i WHERE source = $1 AND thread = $2 AND id <> $3 AND at ${cmp} $4 ${day} ${privateItems ? "" : `AND ${visibleSql("i")}`} ORDER BY at ${dir} LIMIT ${WINDOW}`, [item.source, item.thread, item.id, item.at])).rows;
     const around = [...(await near("<", "DESC")).reverse(), ...(await near(">", "ASC"))];
     if (around.length > 0) result.thread = around.map(each => ({ id: each.id, date: each.at, from: each.from_me ? OWNER.name : each.sender_name ?? each.sender, text: cleanText(each.text).replace(/\s+/g, " ").trim() }));
-  } else if (chunks.length > 1) result.sections = chunks.map(chunk => ({ chunk: `${itemId}#${chunk.part}`, heading: chunk.heading }));
+  } else if (outline && chunks.length) {
+    const prefix = `${item.title} — `;
+    result.sections = chunks.filter((chunk, i) => chunk.heading !== chunks[i - 1]?.heading)
+      .map(({ part, heading }) => ({ chunk: `${itemId}#${part}`, heading: heading.startsWith(prefix) ? heading.slice(prefix.length) : heading }));
+  }
   return result;
 }

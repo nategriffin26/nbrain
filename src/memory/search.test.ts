@@ -72,12 +72,12 @@ async function accessFixture() {
   await pool.query(`CREATE SCHEMA memory;
     CREATE TABLE memory.items (id text PRIMARY KEY, source text DEFAULT 'note', kind text DEFAULT 'note', thread text, title text DEFAULT '', thread_title text, at timestamptz DEFAULT '2026-01-02T12:00:00Z', body text DEFAULT 'fixture body', meta jsonb DEFAULT '{}', sender text, sender_name text, from_me boolean DEFAULT false, url text);
     CREATE TABLE memory.private (target text PRIMARY KEY);
-    CREATE TABLE memory.chunks (item_id text, part int, start_at int, heading text);
+    CREATE TABLE memory.chunks (item_id text, part int, start_at int, heading text, end_at int);
     CREATE TABLE memory.people (id text, name text, kind text);
     CREATE TABLE memory.item_people (item_id text, person_id text, role text);
     CREATE TABLE memory.records (id text PRIMARY KEY, superseded_by text);
     INSERT INTO memory.items (id) VALUES ('hidden');
-    INSERT INTO memory.chunks VALUES ('hidden',0,0,'');
+    INSERT INTO memory.chunks VALUES ('hidden',0,0,'',12);
     INSERT INTO memory.items (id,source,thread) VALUES ('thread-item','gmail','secret');
     INSERT INTO memory.private VALUES ('hidden'),('thread:gmail:secret');
     INSERT INTO memory.items (id,source) VALUES ('old','record'),('latest','record'),('retracted','record');
@@ -216,6 +216,35 @@ describe.runIf(!!process.env.TEST_DATABASE_URL)("literal search and folded histo
 
   const strengths = (result: SearchResult) => Object.fromEntries(result.results.map(hit => [hit.id, hit.strength]));
   const vectors = (call: Call) => embedding(call.body.text!, () => Array<number>(1024).fill(0.01));
+
+  it("opens the quoted passage across a page break without repeating the full outline on every page", async () => {
+    const body = "a".repeat(8100) + " below the fold " + "x".repeat(1200) + " indigo turbine " + "b".repeat(8000);
+    await pool.query(`INSERT INTO memory.items(id,source,kind,at,title,body,hash,origin)
+      VALUES ('saved:article','saved','doc','2026-01-04','Manual',$1,'fixture','event')`, [body]);
+    await pool.query(`INSERT INTO memory.chunks (item_id,part,start_at,end_at,heading,people,context,text,embed_hash,embedding)
+      SELECT id,n,n*1500,(n+1)*1500,CASE WHEN n<4 THEN 'Manual — First' ELSE 'Manual — Next' END,'','',substr(body,n*1500+1,1500),'fixture',
+        array_fill(0.01::real,ARRAY[1024])::halfvec FROM memory.items, generate_series(0,11) n WHERE id='saved:article'`);
+    fakeModels(vectors);
+    try {
+      const first = await readItem(pool, "saved:article");
+      expect.soft(first.sections).toEqual([{ chunk: "saved:article#0", heading: "First" }, { chunk: "saved:article#4", heading: "Next" }]);
+      expect.soft((await readItem(pool, "saved:article", 1)).sections).toBeUndefined();
+      for (const exact of [true, false]) {
+        for (const query of ["below the fold", "indigo turbine"]) {
+          // Naming the item puts chunk zero first in ranked search; the quote can be elsewhere.
+          const result = await search(pool, { query: exact ? query : `saved:article ${query}`, source: ["saved"], exact, judge: false });
+          const hit = result.results.find(hit => hit.id === "saved:article")!;
+          const opened = await readItem(pool, hit.chunk);
+          expect.soft(opened.text).toContain(hit.quote.replace(/^…|…$/g, ""));
+        }
+      }
+      const pages = await Promise.all(Array.from({ length: Number(first.pages) }, (_, page) => readItem(pool, "saved:article", page)));
+      expect(pages.map(p => p.text).join("")).toBe(body);
+    } finally {
+      restoreFetch();
+      await pool.query("DELETE FROM memory.items WHERE id='saved:article'");
+    }
+  });
 
   it("does not tell a caller to abandon session hits when the short-turn judge finds nothing strong", async () => {
     await pool.query(`INSERT INTO memory.items(id,source,kind,at,title,body,hash,origin)
