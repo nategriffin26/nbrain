@@ -54,26 +54,39 @@ export async function readMessage(message: string): Promise<Extracted | undefine
   }
 }
 
-/**
- * Items that can hold a bill, payment, order or appointment: mail and texts that mention money, an order, a booking, a
- * time or a due date, and are not promotions (0 of 799 records Context read out of mail came from the promotions, social or
- * forums tabs). The rest are not read; they stay searchable like every item. Postgres ARE: \m \M are word bounds.
- */
-const WORTH_READING = String.raw`(\$ ?\d|\m(usd|invoices?|receipts?|orders?|ordered|shipped|shipping|shipment|delivered|delivery|tracking|appointments?|appt|reservations?|reserved|bookings?|booked|confirmation|confirmed|itinerary|flights?|tickets?|statements?|payments?|paid|autopay|due|balance|charged?|refund(ed)?|subscriptions?|renew(al|s)?|scheduled|rsvp|bill(ing)?|zelle|venmo|deposit|closing|lease|premium|policy|begins?|starts?|session|class|meeting|visit|request|event)\M|\m\d{1,2}(:\d\d)? ?(am|pm)\M)`;
+/** Check the subject even in a promotions tab: a payment receipt can land there.
+ *  Other mail and texts also qualify by their body. Postgres ARE: \m \M are word bounds. */
+const WORTH_READING = String.raw`(\$ ?\d|\m(usd|invoices?|receipts?|orders?|ordered|shipped|shipping|shipment|delivered|delivery|tracking|appointments?|appt|reservations?|reserved|bookings?|booked|confirmation|confirmed|itinerary|flights?|tickets?|statements?|payments?|paid|autopay|due|balance|charged?|refund(ed)?|subscriptions?|renew(al|s)?|scheduled|rsvp|bill(ing)?|zelle|venmo|deposit|closing|lease|premium|policy|begins?|starts?|session|class|meeting|visit|request|event)\M|\m\d{1,2}(:\d\d( ?(am|pm))?| ?(am|pm))\M)`;
 /** Sources whose items are read; calendar events become appointments directly. */
 const READ_SOURCES = ["gmail", "imessage"];
 
-/** Mark what is not to be read: items Context already has records for, and items that cannot hold one. */
-async function markUnread(pool: Pool): Promise<void> {
-  await pool.query(
-    `INSERT INTO memory.extracted (item_id, hash, state)
-     SELECT i.id, i.hash, CASE WHEN EXISTS (SELECT 1 FROM memory.records r WHERE r.item_id = i.id AND r.extractor NOT LIKE 'extraction:%') THEN 'context' ELSE 'skipped' END
-     FROM memory.items i LEFT JOIN memory.extracted e ON e.item_id = i.id
-     WHERE i.source <> 'calendar' AND (e.item_id IS NULL OR e.hash <> i.hash)
-       AND (NOT (i.source = ANY($1) AND length(i.body) >= 12 AND NOT coalesce(i.meta->'labels' ?| $3::text[], false) AND i.title || ' ' || left(i.body, 4000) ~* $2) OR EXISTS (SELECT 1 FROM memory.records r WHERE r.item_id = i.id AND r.extractor NOT LIKE 'extraction:%'))
-     ON CONFLICT (item_id) DO UPDATE SET hash = excluded.hash, state = excluded.state, at = now()`,
-    [READ_SOURCES, WORTH_READING, ["CATEGORY_PROMOTIONS", "CATEGORY_SOCIAL", "CATEGORY_FORUMS"]],
+/** Classify and select from one snapshot. A message arriving mid-batch must pass the same check next time.
+ *  Mark skips in bulk unless there's an old extraction to clear and relink in writeRecord. */
+async function nextBatch(pool: Pool, limit: number) {
+  const { rows } = await pool.query<Candidate | { state: "marked" }>(
+    `WITH pending AS (
+       SELECT i.id, i.hash,
+         CASE WHEN EXISTS (SELECT 1 FROM memory.records r WHERE r.item_id = i.id AND r.extractor NOT LIKE 'extraction:%') THEN 'context'
+              WHEN i.title ~* $2 OR (NOT coalesce(i.meta->'labels' ?| $3::text[], false) AND left(i.body, 4000) ~* $2) THEN 'read'
+              ELSE 'skipped' END AS state
+       FROM memory.items i LEFT JOIN memory.extracted e ON e.item_id = i.id
+       WHERE i.source = ANY($1) AND (e.item_id IS NULL OR e.hash <> i.hash OR (e.state = 'failed' AND e.at < now() - interval '6 hours'))
+       ORDER BY i.at DESC LIMIT $4
+     ), marked AS (
+       INSERT INTO memory.extracted (item_id, hash, state)
+       SELECT id, hash, state FROM pending p WHERE state <> 'read'
+         AND NOT EXISTS (SELECT 1 FROM memory.records r WHERE r.id = 'rec:' || p.id)
+       ON CONFLICT (item_id) DO UPDATE SET hash = excluded.hash, state = excluded.state, at = now()
+       RETURNING item_id
+     )
+     SELECT i.id, p.hash, CASE WHEN m.item_id IS NULL THEN p.state ELSE 'marked' END AS state,
+            i.source, i.at, i.sender, i.sender_name, i.title, i.body
+     FROM pending p LEFT JOIN marked m ON m.item_id = p.id
+     LEFT JOIN memory.items i ON m.item_id IS NULL AND i.id = p.id
+     ORDER BY i.at DESC`,
+    [READ_SOURCES, WORTH_READING, ["CATEGORY_PROMOTIONS", "CATEGORY_SOCIAL", "CATEGORY_FORUMS"], limit],
   );
+  return rows;
 }
 
 /** Calendar events are appointments as they stand. */
@@ -125,7 +138,7 @@ export async function chain(db: Pick<Pool, "query">, key: string): Promise<void>
   );
 }
 
-interface Candidate { id: string; hash: string; source: string; at: Date; sender: string | null; sender_name: string | null; title: string; body: string }
+interface Candidate { id: string; hash: string; state: "read" | "skipped" | "context"; source: string; at: Date; sender: string | null; sender_name: string | null; title: string; body: string }
 
 /**
  * Write what was read from one item, or clear the record it had, with the chain relink and the read mark, in one
@@ -157,7 +170,7 @@ async function writeRecord(pool: Pool, item: Candidate, read: Extracted | undefi
       }
       for (const each of new Set([current?.same_as, key])) if (each) await chain(db, each);
     }
-    await db.query("INSERT INTO memory.extracted (item_id, hash, state) VALUES ($1, $2, 'read') ON CONFLICT (item_id) DO UPDATE SET hash = excluded.hash, state = 'read', at = now()", [item.id, item.hash]);
+    await db.query("INSERT INTO memory.extracted (item_id, hash, state) VALUES ($1, $2, $3) ON CONFLICT (item_id) DO UPDATE SET hash = excluded.hash, state = excluded.state, at = now()", [item.id, item.hash, item.state]);
     await db.query("COMMIT");
   } catch (error) {
     await db.query("ROLLBACK").catch(() => undefined);
@@ -173,22 +186,20 @@ async function writeRecord(pool: Pool, item: Candidate, read: Extracted | undefi
  */
 export async function extractRecords(pool: Pool, until: number, concurrency = 4): Promise<number> {
   await calendarRecords(pool);
-  await markUnread(pool);
   const { model } = await roleChoice("extraction");
   let read = 0;
   while (Date.now() < until) {
-    const { rows } = await pool.query<Candidate>(
-      `SELECT i.id, i.hash, i.source, i.at, i.sender, i.sender_name, i.title, i.body FROM memory.items i LEFT JOIN memory.extracted e ON e.item_id = i.id
-       WHERE i.source = ANY($1) AND (e.item_id IS NULL OR e.hash <> i.hash OR (e.state = 'failed' AND e.at < now() - interval '6 hours')) ORDER BY i.at DESC LIMIT ${concurrency * 8}`,
-      [READ_SOURCES],
-    );
+    const rows = await nextBatch(pool, concurrency * 8);
     if (rows.length === 0) break;
-    const queue = rows.map(row => ({ ...row, at: new Date(row.at) }));
+    const queue = rows.filter(row => row.state !== "marked");
+    if (!queue.length) continue;
+    for (const item of queue) item.at = new Date(item.at);
     await Promise.all(Array.from({ length: concurrency }, async () => {
       for (let item = queue.shift(); item && Date.now() < until; item = queue.shift()) {
         try {
-          await writeRecord(pool, item, await readMessage(messageText(item)), model);
-          read++;
+          const record = item.state === "read" ? await readMessage(messageText(item)) : undefined;
+          await writeRecord(pool, item, record, model);
+          if (item.state === "read") read++;
         } catch (error) {
           console.error(`records: ${item.id}: ${error instanceof Error ? error.message : String(error)}`);
           await pool.query("INSERT INTO memory.extracted (item_id, hash, state) VALUES ($1, $2, 'failed') ON CONFLICT (item_id) DO UPDATE SET hash = excluded.hash, state = 'failed', at = now()", [item.id, item.hash]);
