@@ -85,8 +85,10 @@ export function currentSql(alias: string): string {
   return `NOT EXISTS (SELECT 1 FROM memory.records r WHERE r.id = ${alias}.id AND r.superseded_by IS NOT NULL)`;
 }
 
-/** A business shortcode cannot identify a person, even when an old import attached it to their phone. */
-export function personSql(alias: string, ids: string): string {
+/** Sent mail and texts need not have a sender link. Being a recipient isn't evidence of authorship. */
+export function personSql(alias: string, people: Person[], add: (ids: string[]) => string): string {
+  if (people[0]?.kind === "self") return `${alias}.from_me`;
+  const ids = add(people.map(person => person.id));
   return `EXISTS (SELECT 1 FROM memory.item_people r JOIN memory.people p ON p.id = r.person_id WHERE r.item_id = ${alias}.id AND r.person_id = ANY(${ids}) AND NOT (r.role = 'sender' AND p.kind = 'person' AND ${alias}.source = 'imessage' AND ${alias}.sender ~ '^[0-9]{1,6}$'))`;
 }
 
@@ -138,7 +140,13 @@ const peopleCache = new WeakMap<Pool, { at: number; people: Person[] }>();
 async function allPeople(pool: Pool): Promise<Person[]> {
   const cached = peopleCache.get(pool);
   if (cached && Date.now() - cached.at < 60_000) return cached.people;
-  const { rows } = await pool.query<Person>("SELECT id, name, aliases, handles, kind, relationship, coalesce(meta->'formerIds', '[]') AS former FROM memory.people WHERE kind <> 'self'");
+  const { rows } = await pool.query<Person>("SELECT id, name, aliases, handles, kind, relationship, coalesce(meta->'formerIds', '[]') AS former FROM memory.people");
+  // Mail can list the owner's name as an alias of the organisation sending it.
+  const self = rows.find(person => person.kind === "self");
+  if (self) {
+    const names = new Set([self.name, ...self.aliases, OWNER.name, OWNER.fullName].map(fold));
+    for (const person of rows) if (person.kind === "org") person.aliases = person.aliases.filter(alias => !names.has(fold(alias)));
+  }
   peopleCache.set(pool, { at: Date.now(), people: rows });
   return rows;
 }
@@ -146,7 +154,11 @@ async function allPeople(pool: Pool): Promise<Person[]> {
 export async function resolvePerson(pool: Pool, name: string): Promise<Person[]> {
   const wanted = fold(name.trim()).replace(/^my\s+/, "");
   const handle = foldHandle(name);
-  const people = await allPeople(pool);
+  const all = await allPeople(pool);
+  const owner = all.find(each => each.kind === "self");
+  if (owner && (name.trim() === owner.id || [owner.name, ...owner.aliases, OWNER.name, OWNER.fullName].some(n => fold(n) === wanted))) return [owner];
+  // A partial or fuzzy match must never silently select the owner's entire outbox.
+  const people = all.filter(each => each.kind !== "self");
   const exact = people.filter(each => each.id === name.trim() || each.former.includes(name.trim()) || fold(each.name) === wanted || each.aliases.some(alias => fold(alias) === wanted) || (each.handles.includes(handle) && !(each.kind === "person" && /^\+?\d{1,6}$/.test(handle))));
   if (exact.length > 0) return exact;
   const words = wanted.split(/\s+/).filter(word => word.length > 1);
@@ -168,6 +180,7 @@ async function peopleNamed(pool: Pool, query: string): Promise<Person[]> {
   const folded = ` ${fold(query).replace(/[^\p{L}\p{N}@.+]+/gu, " ")} `;
   const found: Person[] = [];
   for (const each of await allPeople(pool)) {
+    if (each.kind === "self") continue;
     const names = [each.name, ...each.aliases, ...(each.relationship ? [each.relationship] : [])].map(known => fold(known).replace(/[^\p{L}\p{N}@.+]+/gu, " ").trim()).filter(known => known.length >= 3);
     const hit = names.some(known => {
       if (!folded.includes(` ${known} `)) return false;
@@ -273,7 +286,7 @@ export async function search(pool: Pool, input: SearchInput, now = new Date()): 
   if (input.person?.trim()) {
     person = await resolvePerson(pool, input.person);
     if (person.length === 0) return { results: [], nothing_strong: true, person: [], ms: Date.now() - started, channels: {} };
-    clauses.push(personSql("i", sql.add(person.map(each => each.id))));
+    clauses.push(personSql("i", person, ids => sql.add(ids)));
   }
   if (input.reach) clauses.push(reachSql("i", sql.add(input.reach.sources), sql.add(input.reach.agent)));
   if (input.source?.length) clauses.push(`i.source = ANY(${sql.add(input.source)})`);
@@ -314,7 +327,7 @@ export async function search(pool: Pool, input: SearchInput, now = new Date()): 
   // each filter the query resolves is a channel of its own; two or more also make one channel of the items that meet them all
   const filters: [string, (local: Sql) => string][] = [];
   if (date) filters.push(["date", local => inDates(date, local)]);
-  if (named.length > 0) filters.push(["person", local => ` AND ${personSql("i", local.add(named.map(each => each.id)))}`]);
+  if (named.length > 0) filters.push(["person", local => ` AND ${personSql("i", named, ids => local.add(ids))}`]);
   if (sources.length > 0) filters.push(["source", local => ` AND i.source = ANY(${local.add(sources)})`]);
   for (const [name, condition] of filters) pending.push([name, scoped(condition)]);
   if (filters.length > 1) pending.push(["combined", scoped(local => filters.map(([, condition]) => condition(local)).join(""))]);

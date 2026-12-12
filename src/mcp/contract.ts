@@ -8,14 +8,18 @@
 //   skill_get, skill_save       how a kind of work is done and how things look
 import * as z from "zod";
 import { OWNER, PROFILE_ON, ZONE } from "../config.js";
+import { WORK_SOURCES } from "./types.js";
 
 const O = OWNER.name;
 const OS = `${O}'s`;
 
 export const CARD_KINDS = ["tool", "technique", "reference", "idea", "read", "person"] as const;
 export const CARD_STATUSES = ["new", "tried", "adopted", "dropped"] as const;
+export const ITEM_SOURCES = [...WORK_SOURCES, "gmail", "imessage", "calendar", "record", "chat", "note", "home", "dream"];
 /** Models pass one source as a bare string as often as a list; both mean the same filter. */
-const SOURCES = z.preprocess(value => typeof value === "string" ? [value] : value, z.array(z.string()));
+const SOURCES = z.preprocess(value => typeof value === "string" ? [value] : value, z.array(z.string()))
+  .describe(`Source names: ${ITEM_SOURCES.join(", ")}, pages-<agent>. Use saved for imported notes and note for agent notes.`);
+const PERSON = z.string().optional().describe(`A contact name or ID. Use ${O} for messages ${OWNER.they} sent.`);
 
 export const MCP_TOOLS = {
   brief: {
@@ -31,7 +35,7 @@ export const MCP_TOOLS = {
       `Search everything ${OS} life touched, verbatim: texts, mail, records, calendar, X bookmarks, saved pages, research notes, chats, coding turns, notes and skills. Dates and people in the query are understood. Each result is strong or weak; nothing_strong means no strong answer was found. Coding-session hits require fetch regardless of strength: a short turn cannot establish whether the full session answers. Use session_search for full transcripts, sessions for a complete time-window list. Look-alikes fold into one result; folded lists them oldest first. exact: true finds the query word for word, case-insensitive, newest first. Filters: person, source, from/to (YYYY-MM-DD or ISO). Open results before citing them.`,
     input: z.object({
       query: z.string(),
-      person: z.string().optional(),
+      person: PERSON,
       source: SOURCES.optional(),
       from: z.string().optional(),
       to: z.string().optional(),
@@ -71,7 +75,7 @@ export const MCP_TOOLS = {
     input: z.object({
       since: z.string().describe('ISO time, YYYY-MM-DD, or "yesterday", "this morning", "3 days ago"'),
       source: SOURCES.optional(),
-      person: z.string().optional(),
+      person: PERSON,
       limit: z.number().optional().describe("Threads, default 30, at most 100"),
     }),
   },

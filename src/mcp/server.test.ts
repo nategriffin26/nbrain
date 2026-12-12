@@ -90,6 +90,8 @@ describe.runIf(!!process.env.TEST_DATABASE_URL)("stateless HTTP lifecycle", () =
     ["fetch", { id: "saved:fixture#999" }, "No chunk saved:fixture#999 is available."],
     ["skill_get", { name: "nbrain/write-skill", page: 999 }, "out of range"],
     ["changes", { since: "invalid-date" }, "Not a since date"],
+    ["changes", { since: "yesterday", source: ["notes"] }, "saved"],
+    ["search", { query: "hinge", source: ['["x","saved"]'], exact: true }, "Unknown source"],
     ["sql", { sql: "SELECT FROM" }, "syntax error"],
     ["sql", { sql: "SELECT nonexistent_column FROM items" }, "does not exist"],
     ["sql", { sql: "   " }, "Give a read-only SQL query."],

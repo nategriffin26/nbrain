@@ -128,6 +128,13 @@ describe.runIf(!!process.env.TEST_DATABASE_URL)("a work agent sees its own pages
     }
   });
 
+  it("distinguishes a misspelled source from a real source the worker may not read", async () => {
+    const client = await as("scout");
+    const bad = await client.callTool({ name: "search", arguments: { query: WORD, source: ["notes"] } });
+    expect(bad).toMatchObject({ isError: true, content: [{ text: expect.stringMatching(/Unknown source: notes.*saved/) }] });
+    expect(JSON.stringify(bad)).not.toContain("pages-helper");
+  });
+
   it("bug: a work agent could open the personal agent's page or a life item by id; fetch refuses every one and opens its own page", async () => {
     const client = await as("scout");
     for (const id of ["pages-helper:MEMORY.md", "pages-helper:pages/topics/money-and-home.md#0", ...LIFE, "chat:turn:rover-1"]) {
