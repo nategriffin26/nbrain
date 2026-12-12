@@ -59,14 +59,17 @@ export async function storeSession(pool: Pool, archived: ArchivedSession): Promi
   } finally { client.release(); }
 }
 
-export async function resolveSessionRoots(pool: Pool): Promise<void> {
-  await pool.query(`WITH RECURSIVE ancestors AS (
-    SELECT id,parent_id,id AS root_id,ARRAY[id] AS path FROM memory.sessions
+export async function resolveSessionRoots(pool: Pool, parents: ReadonlyMap<string, string> = new Map()): Promise<void> {
+  await pool.query(`WITH RECURSIVE tree AS (
+    SELECT id,coalesce($1::jsonb ->> id,parent_id) AS parent_id FROM memory.sessions
+  ), ancestors AS (
+    SELECT id,parent_id,parent_id AS next_id,id AS root_id,ARRAY[id] AS path FROM tree
     UNION ALL
-    SELECT a.id,s.parent_id,s.id,a.path || s.id FROM ancestors a JOIN memory.sessions s ON s.id=a.parent_id
+    SELECT a.id,a.parent_id,s.parent_id,s.id,a.path || s.id FROM ancestors a JOIN tree s ON s.id=a.next_id
     WHERE NOT s.id=ANY(a.path)
-  ), roots AS (SELECT DISTINCT ON (id) id,root_id,path FROM ancestors ORDER BY id,cardinality(path) DESC)
-  UPDATE memory.sessions s SET root_id=r.root_id,ancestor_ids=r.path FROM roots r WHERE s.id=r.id AND (s.root_id IS DISTINCT FROM r.root_id OR s.ancestor_ids IS DISTINCT FROM r.path)`);
+  ), roots AS (SELECT DISTINCT ON (id) id,parent_id,root_id,path FROM ancestors ORDER BY id,cardinality(path) DESC)
+  UPDATE memory.sessions s SET parent_id=r.parent_id,root_id=r.root_id,ancestor_ids=r.path FROM roots r
+  WHERE s.id=r.id AND (s.parent_id,s.root_id,s.ancestor_ids) IS DISTINCT FROM (r.parent_id,r.root_id,r.path)`, [Object.fromEntries(parents)]);
 }
 
 /** The existing ingest scheduler owns retries; the catalog fingerprint advances only with committed parts. */
@@ -76,14 +79,22 @@ export async function ingestSessions(pool: Pool, options: ArchiveOptions): Promi
   try {
     acquired = (await lock.query("SELECT pg_try_advisory_lock(hashtext('brain.sessions')) AS acquired")).rows[0].acquired;
     if (!acquired) return 0;
-    const { rows } = await pool.query<{ original_path: string; source_fingerprint: string }>("SELECT original_path,source_fingerprint FROM memory.sessions");
-    const known = new Map(rows.map(row => [row.original_path, row.source_fingerprint]));
+    const { rows } = await pool.query<{ id: string; parent_id: string | null; original_path: string; source_fingerprint: string }>(
+      "SELECT id,parent_id,original_path,source_fingerprint FROM memory.sessions");
+    const known = new Map(rows.map(row => [row.original_path, row]));
+    const parents = new Map<string, string>();
     let count = 0, failures = 0;
     for await (const archived of archiveSessions({ ...options, onError: failure => {
       failures++;
       options.onError?.(failure);
       console.error(`sessions: ${failure.harness} source ${sha256(failure.originalPath).slice(0, 12)} failed (${failure.name})`);
-    } }, known)) {
+    } }, source => {
+      const row = known.get(source.originalPath);
+      if (row?.source_fingerprint !== source.sourceFingerprint) return false;
+      // Resolve old worker links without rewriting the archive, its parts or its timestamps.
+      if (source.parentId && source.parentId !== row.parent_id) parents.set(row.id, source.parentId);
+      return true;
+    })) {
       try {
         await storeSession(pool, archived);
         count++;
@@ -94,7 +105,7 @@ export async function ingestSessions(pool: Pool, options: ArchiveOptions): Promi
         console.error(`sessions: ${archived.transcript.harness} source ${sha256(archived.transcript.originalPath).slice(0, 12)}: ${reason}`);
       }
     }
-    await resolveSessionRoots(pool);
+    await resolveSessionRoots(pool, parents);
     const { rows: heads } = await pool.query<{ archive_path: string; updated_at: Date }>("SELECT archive_path,updated_at FROM memory.sessions");
     const pruned = await pruneSupersededArchives(heads.map(head => ({ archivePath: head.archive_path, changedAt: new Date(head.updated_at) })));
     if (pruned.pruned) console.info(`sessions: pruned ${pruned.pruned} redundant versions (${pruned.bytes} bytes)`);

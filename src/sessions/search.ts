@@ -151,25 +151,32 @@ const PAGE_BYTES = 8192;
 /** Pages split by UTF-8 bytes, preserving full prompt/answer text and exact entry anchors. */
 export function sessionPages(parts: readonly SessionPart[], expandedEntry?: string): { text: string; entries: string[] }[] {
   const pages: { text: string; entries: string[] }[] = [];
-  let text = "", entries: string[] = [];
+  let text = "", entries: string[] = [], room = PAGE_BYTES;
+  function finishPage() {
+    pages.push({ text, entries });
+    text = "";
+    entries = [];
+    room = PAGE_BYTES;
+  }
   for (const part of parts) {
     const body = part.kind === "tool_call" ? part.text.replace(/\s+/g, " ") : part.kind === "tool_result"
       ? part.entry === expandedEntry ? clipToolResult(part.text) : part.text.split(/\r?\n/, 1)[0]! : part.text;
-    let line = `[${part.entry} · ${part.at ?? "undated"} · ${part.kind}${part.tool ? ` · ${part.tool}` : ""}]\n${body}\n\n`;
-    while (line) {
-      const room = PAGE_BYTES - Buffer.byteLength(text);
-      const bytes = Buffer.from(line);
-      let cut = Math.min(room, bytes.length);
-      if (cut < bytes.length) while (cut > 0 && (bytes[cut]! & 0xc0) === 0x80) cut--;
-      if (cut === 0) { pages.push({ text, entries }); text = ""; entries = []; continue; }
-      const chunk = bytes.subarray(0, cut).toString("utf8");
-      text += chunk;
-      if (!entries.includes(part.entry)) entries.push(part.entry);
-      line = bytes.subarray(cut).toString("utf8");
-      if (Buffer.byteLength(text) >= PAGE_BYTES || line) { pages.push({ text, entries }); text = ""; entries = []; }
+    const line = Buffer.from(`[${part.entry} · ${part.at ?? "undated"} · ${part.kind}${part.tool ? ` · ${part.tool}` : ""}]\n${body}\n\n`);
+    // Fetch opens the first page containing this entry. Don't strand its header on the previous page.
+    if (part.entry === expandedEntry && text && line.length > room) finishPage();
+    for (let start = 0; start < line.length;) {
+      let end = Math.min(start + room, line.length);
+      while (end < line.length && (line[end]! & 0xc0) === 0x80) end--;
+      if (end > start) {
+        text += line.toString("utf8", start, end);
+        entries.push(part.entry);
+        room -= end - start;
+        start = end;
+      }
+      if (!room || start < line.length) finishPage();
     }
   }
-  if (text || !pages.length) pages.push({ text, entries });
+  if (text || !pages.length) finishPage();
   return pages;
 }
 

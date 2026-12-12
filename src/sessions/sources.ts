@@ -31,6 +31,7 @@ export interface SessionSource {
   sourceFingerprint: string;
   scratch: boolean;
   sessionId?: string;
+  parentId?: string;
   sourcePaths?: readonly string[];
   versions?(): Iterable<SessionSource>;
   read(): Promise<{ raw: Buffer; sourceFingerprint: string }>;
@@ -87,8 +88,19 @@ function parseData(value: unknown): Row {
   try { return row(JSON.parse(value)); } catch { return {}; }
 }
 
-function parentFromPath(path: string): string {
-  return basename(path).replace(/\.jsonl$/, "").replace(/^.*_/, "");
+// A top-level fork can name a previous session. Only workers live below a dated session directory.
+function ompParent(originalPath: string, header: Row): { id: string; path?: string } | null {
+  const dated = /^\d{4}-\d{2}-\d{2}.*_/;
+  const directory = dirname(originalPath);
+  const root = directory.split(/[\\/]/).reverse().find(part => dated.test(part));
+  if (!root) return null;
+  const explicit = string(header.parentSession);
+  if (explicit && !explicit.endsWith(".jsonl")) return { id: explicit };
+  // Older workers omit parentSession. A worker filename is a name, not an id; without
+  // the parent's header only the dated ancestor identifies a session.
+  const path = explicit ?? `${directory}.jsonl`;
+  const name = basename(path, ".jsonl");
+  return { path, id: (dated.test(name) ? name : root).replace(dated, "") };
 }
 
 function isScratch(harness: SessionHarness, path: string): boolean {
@@ -158,10 +170,8 @@ export function parseSession(raw: Buffer, harness: SessionHarness, originalPath:
       result.id = String(header.id);
       result.cwd = string(header.cwd);
       result.started = iso(header.timestamp);
-      const explicitParent = string(header.parentSession);
-      // Older nested workers omit parentSession. Their dated ancestor identifies the root.
-      const ancestor = dirname(originalPath).split(/[\\/]/).reverse().find(part => /^\d{4}-\d{2}-\d{2}.*_/.test(part));
-      result.parentId = ancestor ? parentFromPath(explicitParent ?? ancestor) : null;
+      const parent = ompParent(originalPath, header);
+      result.parentId = parent?.id ?? null;
       for (const [index, r] of rows.entries()) {
         if ((r.type === "title" || r.type === "title_change") && string(r.title)) result.title = String(r.title).replace(/[\uE000-\uF8FF\u{F0000}-\u{10FFFF}]/gu, "").trim();
         if (r.type !== "message") continue;
@@ -170,7 +180,7 @@ export function parseSession(raw: Buffer, harness: SessionHarness, originalPath:
         time(at);
         if (role === "user") {
           const body = text(m.content);
-          const owner = m.attribution === "user" && !ancestor && !result.scratch && (result.parts.length > 0 || workerTask(body) === null);
+          const owner = m.attribution === "user" && !parent && !result.scratch && (result.parts.length > 0 || workerTask(body) === null);
           add(entry, at, role, owner ? "prompt" : "brief", body);
         } else if (role === "assistant") {
           if (typeof m.content === "string") add(entry, at, role, "answer", m.content);
@@ -335,8 +345,8 @@ function exportRows(type: string, rows: Row[]): string {
   return rows.map(r => JSON.stringify({ type, row: r }) + "\n").join("");
 }
 
-async function fileSessionId(path: string, harness: "omp" | "claude" | "codex"): Promise<string | null> {
-  if (harness === "claude") return `cc:${basename(path, ".jsonl")}`;
+async function fileSessionHeader(path: string, harness: "omp" | "claude" | "codex"): Promise<{ id: string; parentPath?: string } | null> {
+  if (harness === "claude") return { id: `cc:${basename(path, ".jsonl")}` };
   const stream = createReadStream(path, { encoding: "utf8" });
   const lines = createInterface({ input: stream, crlfDelay: Infinity });
   const sessionTypes = sessionRecordTypes[harness];
@@ -348,9 +358,11 @@ async function fileSessionId(path: string, harness: "omp" | "claude" | "codex"):
       if (!line.trim()) continue;
       try { record = row(JSON.parse(line)); } catch { malformed = true; continue; }
       if (sessionTypes[String(record.type)] === true) sessionRecords = true;
-      if (harness === "omp" && record.type === "session" && string(record.id)) return String(record.id);
+      if (harness === "omp" && record.type === "session" && string(record.id)) {
+        return { id: String(record.id), parentPath: ompParent(path, record)?.path };
+      }
       const payload = row(record.payload);
-      if (harness === "codex" && record.type === "session_meta" && string(payload.id)) return `cx:${payload.id}`;
+      if (harness === "codex" && record.type === "session_meta" && string(payload.id)) return { id: `cx:${payload.id}` };
     }
   } finally { lines.close(); stream.destroy(); }
   if (sessionRecords || malformed) throw new SyntaxError("Session source has no identity header");
@@ -376,14 +388,17 @@ export async function* discoverSessionSources(options: SessionSourceOptions): As
 async function* discoverHarnessSources(options: SessionSourceOptions): AsyncGenerator<SessionSource> {
   for (const [harness, root] of [["omp", options.ompRoot], ["claude", options.claudeRoot], ["codex", options.codexRoot]] as const) {
     if (!root) continue;
-    const groups = new Map<string, Array<{ source: SessionSource; mtime: bigint; size: bigint }>>();
+    const groups = new Map<string, Array<{ source: SessionSource; parentPath?: string; mtime: bigint; size: bigint }>>();
+    const idsByPath = new Map<string, string>();
     const report = (path: string): void => options.onError?.({ harness, originalPath: path, name: "SourceDiscoveryError" });
     for await (const path of files(root, ".jsonl", report)) {
       try {
         const metadata = await stat(path, { bigint: true });
-        const sessionId = await fileSessionId(path, harness);
-        if (sessionId === null) continue;
+        const header = await fileSessionHeader(path, harness);
+        if (!header) continue;
+        const { id: sessionId, parentPath } = header;
         const scratch = isScratch(harness, relative(root, path));
+        if (harness === "omp" && !scratch) idsByPath.set(path, sessionId);
         const sourceFingerprint = `file:${metadata.dev}:${metadata.ino}:${metadata.size}:${metadata.mtimeNs}:${metadata.ctimeNs}`;
         const source: SessionSource = {
           harness, originalPath: path, sourceFingerprint, scratch, sessionId,
@@ -391,7 +406,7 @@ async function* discoverHarnessSources(options: SessionSourceOptions): AsyncGene
         };
         const key = JSON.stringify([scratch, sessionId]);
         const group = groups.get(key);
-        const member = { source, mtime: metadata.mtimeNs, size: metadata.size };
+        const member = { source, parentPath, mtime: metadata.mtimeNs, size: metadata.size };
         if (group) group.push(member);
         else groups.set(key, [member]);
       } catch (error) {
@@ -402,12 +417,14 @@ async function* discoverHarnessSources(options: SessionSourceOptions): AsyncGene
       group.sort((a, b) => a.mtime !== b.mtime ? a.mtime > b.mtime ? -1 : 1
         : a.size !== b.size ? a.size > b.size ? -1 : 1
         : a.source.originalPath < b.source.originalPath ? -1 : a.source.originalPath > b.source.originalPath ? 1 : 0);
-      const canonical = group[0]!.source;
+      const { source: canonical, parentPath } = group[0]!;
+      // A child may still name an older copy. Resolve against every header, not just catalog heads.
+      const parentId = parentPath && idsByPath.get(parentPath);
       const members = group.map(member => member.source);
       const sourcePaths = members.map(member => member.originalPath).sort();
       const sourceFingerprint = `group:${digest(JSON.stringify(members.map(member => [member.originalPath, member.sourceFingerprint]).sort((a, b) => a[0]! < b[0]! ? -1 : a[0]! > b[0]! ? 1 : 0)))}`;
       yield {
-        ...canonical, sourcePaths, sourceFingerprint,
+        ...canonical, sourcePaths, sourceFingerprint, parentId: parentId !== canonical.sessionId ? parentId : undefined,
         async read() { return { raw: (await canonical.read()).raw, sourceFingerprint }; },
         *versions() { for (let i = 1; i < members.length; i++) yield members[i]!; },
       };

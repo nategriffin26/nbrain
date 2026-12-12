@@ -144,6 +144,59 @@ describe.runIf(!!process.env.TEST_DATABASE_URL)("session projection and retrieva
     await expect(fetchSession(pool, "session:root#absent", undefined, work)).rejects.toThrow("No entry");
     for (const page of [-1, 0.5, 1]) await expect(fetchSession(pool, "session:root", page, work)).rejects.toBeInstanceOf(SessionPageError);
   });
+  it("opens the whole matching receipt even when its header just fits on the preceding page", async () => {
+    const ompRoot = join(archive, "page-boundary");
+    await mkdir(ompRoot);
+    const text = "Build log\n" + "界".repeat(500) + "\ncompiler diagnostic";
+    await writeFile(join(ompRoot, "build.jsonl"), [
+      { type: "session", id: "build" },
+      { type: "message", id: "previous", message: { role: "assistant", content: "x".repeat(8100) } },
+      { type: "message", id: "log", message: { role: "toolResult", toolName: "bash", content: text } },
+    ].map(row => JSON.stringify(row)).join("\n"));
+    await ingestSessions(pool, { ompRoot, archiveRoot: join(archive, "page-archive") });
+    const hit = (await searchSessions(reader, { query: "compiler diagnostic", exact: true }, work)).results[0]!;
+    const page = await fetchSession(reader, hit.receipt, undefined, work);
+    expect(page.text).toContain(text);
+    expect((await fetchSession(reader, hit.receipt, page.page, work)).text).toBe(page.text);
+    expect(page.page).toBeGreaterThan(0);
+    const previous = await fetchSession(reader, hit.receipt, page.page - 1, work);
+    expect(previous.text).toContain("x".repeat(8100));
+    expect(previous.entries).not.toContain(hit.receipt);
+  });
+
+  it("keeps nested worker results under their real parent, including copies and unchanged old sessions", async () => {
+    const ompRoot = join(archive, "workers");
+    const folder = join(ompRoot, "2026-01-03_buildtask");
+    await mkdir(join(folder, "Lookup"), { recursive: true });
+    const parent = join(folder, "Lookup.jsonl");
+    const write = (path: string, id: string, parentSession?: string) => writeFile(path, [
+      { type: "session", id, parentSession },
+      { type: "message", id: "result", message: { role: "assistant", content: `Output from ${id}` } },
+    ].map(row => JSON.stringify(row)).join("\n"));
+    await write(`${folder}.jsonl`, "buildtask");
+    await write(parent, "worker-id", `${folder}.jsonl`);
+    await write(join(folder, "Lookup", "Lookup.Source.jsonl"), "nested-source", parent);
+    await write(join(folder, "Lookup", "Lookup.More.jsonl"), "nested-more");
+    await write(join(folder, "Copy.jsonl"), "worker-id", `${folder}.jsonl`);
+    const options = { ompRoot, archiveRoot: join(archive, "worker-archive") };
+    await ingestSessions(pool, options);
+    const query = { query: "Output from nested-", exact: true };
+    const results = async () => (await searchSessions(reader, query, work)).results;
+    expect(await results()).toMatchObject([{ id: "session:buildtask" }]);
+    expect((await fetchSession(reader, "session:nested-source#result", undefined, work)).metadata.parent).toBe("session:worker-id");
+
+    // Old catalogs kept a filename stem for explicit pointers and skipped a level for implicit ones.
+    await pool.query(`UPDATE memory.sessions SET parent_id='Lookup', root_id=id, ancestor_ids=ARRAY[id] WHERE id='nested-source';
+      UPDATE memory.sessions SET parent_id='buildtask', ancestor_ids=ARRAY[id,'buildtask'] WHERE id='nested-more'`);
+    expect(await ingestSessions(pool, options)).toBe(0);
+    expect(await results()).toMatchObject([{ id: "session:buildtask" }]);
+    await pool.query("INSERT INTO memory.private(target,by) VALUES ('session:worker-id','test')");
+    try {
+      expect(await results()).toEqual([]);
+      await expect(fetchSession(reader, "session:nested-more#result", undefined, work)).rejects.toThrow("No session");
+    } finally { await pool.query("DELETE FROM memory.private WHERE target='session:worker-id'"); }
+  });
+
   it("opens a tool-result receipt beyond its first line so the matching evidence can be cited", async () => {
     const text = "Command completed\nEvidence: turquoise-boundary";
     const raw = [

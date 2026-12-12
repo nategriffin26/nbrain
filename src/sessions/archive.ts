@@ -64,6 +64,7 @@ async function archiveSourceVersion(source: SessionSource, options: ArchiveOptio
   try {
     transcript = parseSession(snapshot.raw, source.harness, source.originalPath);
     if (!transcript || source.sessionId && transcript.id !== source.sessionId) throw new Error("Session identity is unavailable");
+    if (source.parentId) transcript.parentId = source.parentId;
   } catch {
     options.onError?.({ harness: source.harness, originalPath: source.originalPath, name: "SourceParseError" });
     return null;
@@ -79,10 +80,10 @@ async function archiveSourceVersion(source: SessionSource, options: ArchiveOptio
   }
 }
 
-/** Only committed catalog fingerprints belong in known; a failed ingest is retried after restart. */
-export async function* archiveSessions(options: ArchiveOptions, known: ReadonlyMap<string, string> = new Map()): AsyncGenerator<ArchivedSession> {
+/** Reuse only committed projections. The caller also sees unchanged sources to reconcile parent links. */
+export async function* archiveSessions(options: ArchiveOptions, isCurrent?: (source: SessionSource) => boolean): AsyncGenerator<ArchivedSession> {
   for await (const source of discoverSessionSources(options)) {
-    if (source.scratch || known.get(source.originalPath) === source.sourceFingerprint) continue;
+    if (source.scratch || isCurrent?.(source)) continue;
     const canonical = await archiveSourceVersion(source, options);
     let complete = canonical !== null;
     for (const version of source.versions?.() ?? []) {
