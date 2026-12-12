@@ -29,7 +29,6 @@ export interface Hydrated {
 export const HYDRATION_VERSION = 3;
 const MAX_LINKED_PAGES = 15;
 const MAX_IMAGES = 12;
-const MAX_PAGE_CHARS = 120_000;
 const MAX_REPLIES = 12;
 const MAX_UP = 30;
 const MAX_EMBEDDED = 25;
@@ -187,12 +186,6 @@ export function linkKey(url: string): string | undefined {
   } catch { return undefined; }
 }
 
-const cutPage = (text: string): string => {
-  if (text.length <= MAX_PAGE_CHARS) return text;
-  const at = text.lastIndexOf("\n", MAX_PAGE_CHARS);
-  return `${text.slice(0, at > MAX_PAGE_CHARS / 2 ? at : MAX_PAGE_CHARS)}\n\n…[page continues; ${text.length - MAX_PAGE_CHARS} more characters not kept]`;
-};
-
 const oneLine = (text: string, max: number) => {
   const line = text.replace(/\s+/g, " ").trim();
   return line.length > max ? `${line.slice(0, max - 1).replace(/\s+\S*$/, "")}…` : line;
@@ -285,7 +278,7 @@ export async function hydrateBookmark(deps: HydrateDeps, seed: Seed): Promise<Hy
       linked.push(`### ${url}\n\n(Couldn't read this page: ${page.error})`);
     } else {
       linksOk++;
-      linked.push(`### ${page.title === undefined || page.title.trim() === "" ? url : `${oneLine(page.title, 160)} — ${url}`}\n\n${demote(cutPage(page.text.trim()), 3)}`);
+      linked.push(`### ${page.title === undefined || page.title.trim() === "" ? url : `${oneLine(page.title, 160)} — ${url}`}\n\n${demote(page.text.trim(), 3)}`);
     }
   }
   if (linked.length > 0) section("Linked pages", ...linked);

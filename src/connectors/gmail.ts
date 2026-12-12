@@ -7,14 +7,13 @@ import { addresses, guarded, htmlText, tidy } from "./common.js";
 import { executorProgram } from "./executor.js";
 
 const SOURCE = "gmail";
-// Executor cuts a returned value past 64 KB, so a read program stops adding messages near this size and says where it got to.
-const LIMIT = 30_000;
-const MAX_TEXT = 20_000;
+// Executor returns at most 64 KB. Page the encoded part, leaving room for the headers, and decode only after reassembly.
+const PAGE = 40_000;
 
 export interface Listed { historyId: string; ids: string[]; expired?: boolean }
 export interface Mail {
   id: string; threadId: string; labels: string[]; internalDate: string; snippet: string;
-  headers: Record<string, string>; plain?: string; html?: string;
+  headers: Record<string, string>; encoded: string; html: boolean; charset?: string; more: boolean;
 }
 
 const LIST = (start: string) => `
@@ -33,30 +32,39 @@ try {
 }
 return { historyId: String(historyId), ids: [...out] };`;
 
-const READ = (ids: string[]) => `
-const mime = (part, type) => { if (!part) return undefined; if (part.mimeType === type && part.body?.data) return part.body.data; for (const c of part.parts ?? []) { const f = mime(c, type); if (f) return f; } };
-const ids = ${JSON.stringify(ids)};
-const out = [];
-let done = 0;
-for (const id of ids) {
-  done++;
-  let m;
-  try { m = await call("gmail", "users.messages.get", { path: { userId: "me", id }, query: { format: "full" } }); }
-  catch (error) { if (/\\b404\\b|notFound/i.test(String(error?.message ?? error))) continue; throw error; }
-  const headers = {};
-  for (const h of m.payload?.headers ?? []) { const n = h.name.toLowerCase(); if (["from", "to", "cc", "subject", "date", "list-unsubscribe"].includes(n)) headers[n] = String(h.value ?? "").slice(0, 1000); }
-  const plain = mime(m.payload, "text/plain");
-  const html = plain ? undefined : mime(m.payload, "text/html");
-  out.push({ id: m.id, threadId: m.threadId, labels: m.labelIds ?? [], internalDate: m.internalDate, snippet: m.snippet ?? "", headers, plain: plain?.slice(0, 14000), html: html?.slice(0, 28000) });
-  if (JSON.stringify(out).length > ${LIMIT}) break;
+const READ = (id: string, offset: number) => `
+let m;
+try { m = await call("gmail", "users.messages.get", { path: { userId: "me", id: ${JSON.stringify(id)} }, query: { format: "full" } }); }
+catch (error) { if (/\\b404\\b|notFound/i.test(String(error?.message ?? error))) return null; throw error; }
+const mime = (part, type) => {
+  if (!part || part.filename) return;
+  if (part.mimeType === type && part.body?.data) return part;
+  for (const child of part.parts ?? []) { const found = mime(child, type); if (found) return found; }
+};
+const part = mime(m.payload, "text/plain") ?? mime(m.payload, "text/html");
+const data = part?.body?.data ?? "";
+const contentType = part?.headers?.find(h => h.name.toLowerCase() === "content-type")?.value ?? "";
+const headers = {};
+for (const h of m.payload?.headers ?? []) {
+  const n = h.name.toLowerCase();
+  if (["from", "to", "cc", "subject", "list-unsubscribe"].includes(n)) headers[n] = String(h.value ?? "").slice(0, 1000);
 }
-return { mails: out, done };`;
+return { id: m.id, threadId: m.threadId, labels: m.labelIds ?? [], internalDate: m.internalDate, snippet: m.snippet ?? "", headers,
+  encoded: data.slice(${offset}, ${offset + PAGE}), more: data.length > ${offset + PAGE}, html: part?.mimeType === "text/html",
+  charset: /charset\\s*=\\s*["']?([^;"'\\s]+)/i.exec(contentType)?.[1] };`;
 
-const decode = (data: string) => Buffer.from(data, "base64url").toString("utf8");
+function decode(mail: Mail): string {
+  if (!mail.encoded) return mail.snippet;
+  const bytes = Buffer.from(mail.encoded, "base64url");
+  let text: string;
+  try { text = new TextDecoder(mail.charset).decode(bytes); }
+  catch { text = bytes.toString("utf8"); } // unknown charset
+  return mail.html ? htmlText(text) : text;
+}
 
 /** The event one mail makes. */
 export function mailEvent(mail: Mail): NewEvent {
-  const text = mail.plain != null ? decode(mail.plain) : mail.html != null ? htmlText(decode(mail.html)) : mail.snippet;
+  const text = tidy(decode(mail)).replace(/https?:\/\/[^\s<>]{80,}/g, "<link>");
   const from = mail.headers.from ?? "";
   const sent = mail.labels.includes("SENT");
   const header = `From: ${from}\nTo: ${mail.headers.to ?? ""}${mail.headers.cc ? `\nCc: ${mail.headers.cc}` : ""}`;
@@ -66,7 +74,7 @@ export function mailEvent(mail: Mail): NewEvent {
     external_id: mail.id,
     at: Number(mail.internalDate),
     title: (mail.headers.subject || "(no subject)").slice(0, 400),
-    body: `${header}\n\n${tidy(text).replace(/https?:\/\/[^\s<>]{80,}/g, "<link>").slice(0, MAX_TEXT)}`,
+    body: `${header}\n\n${text}`,
     url: `https://mail.google.com/mail/u/0/#all/${mail.id}`,
     data: {
       from: addresses(from)[0] ?? from, to: addresses(mail.headers.to ?? ""), cc: addresses(mail.headers.cc ?? ""), threadId: mail.threadId,
@@ -85,11 +93,15 @@ export async function pollGmail(pool: Pool): Promise<void> {
     }
     const listed = await executorProgram<Listed>(LIST(cursor));
     if (listed.expired) console.warn("gmail: history cursor expired; restarting from the mailbox's current position");
-    for (let at = 0; at < listed.ids.length;) {
-      const { mails, done } = await executorProgram<{ mails: Mail[]; done: number }>(READ(listed.ids.slice(at)));
-      if (!Array.isArray(mails) || !(done > 0)) throw new Error("Gmail read returned no messages");
-      for (const mail of mails) await insertEvent(pool, mailEvent(mail));
-      at += done;
+    for (const id of listed.ids) {
+      let mail = await executorProgram<Mail | null>(READ(id, 0));
+      while (mail?.more) {
+        const next = await executorProgram<Mail | null>(READ(id, mail.encoded.length));
+        if (!next) { mail = null; break; } // deleted during the read
+        mail.encoded += next.encoded;
+        mail.more = next.more;
+      }
+      if (mail) await insertEvent(pool, mailEvent(mail));
     }
     await cursorOk(pool, SOURCE, listed.historyId);
   });

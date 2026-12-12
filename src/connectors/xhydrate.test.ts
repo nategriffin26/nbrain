@@ -72,6 +72,16 @@ function world(options: { tweets: Record<string, Tweet>; thread?: Record<string,
 }
 
 describe("hydrateBookmark", () => {
+  it("keeps the end of a long page the reader already returned", async () => {
+    const text = "read https://t.co/x";
+    const url = "https://example.org/article";
+    const focal = tweet("12", { text, raw_text: { text, facets: [{ type: "url", original: "https://t.co/x", replacement: url, indices: [5, 19] }] } });
+    const page = "Introduction\n".repeat(10_000) + "# Appendix\n\nThe answer is in the appendix.";
+    const result = await hydrateBookmark(world({ tweets: { "12": focal }, pages: { [url]: { text: page } } }), { id: "12" });
+    if ("failed" in result) throw new Error(result.failed);
+    expect(result.body.slice(-60)).toContain("#### Appendix\n\nThe answer is in the appendix.");
+  });
+
   it("builds one document from a reply: parents above, replies, linked page, image, and a content hash", async () => {
     const root = tweet("10", { text: "the question", replies: 2 });
     const parent = tweet("11", { text: "@a an answer", author: { screen_name: "b", id: "2" }, replying_to: { screen_name: "a", status: "10" }, replies: 1 });

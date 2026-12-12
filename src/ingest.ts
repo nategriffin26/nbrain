@@ -72,13 +72,13 @@ if (PROFILE_ON) LOOPS.push(
 // The Sunday message runs in both modes; records only, it leaves out the profile changes.
 LOOPS.push({ name: "weekly", every: 10 * MINUTE, run: () => weeklyTick(pool) });
 
-const timers: NodeJS.Timeout[] = [];
+const timers = new Map<Loop, NodeJS.Timeout>();
 let stopping = false;
 const running = new Set<Promise<void>>();
 
 function schedule(loop: Loop, delay: number): void {
-  timers.push(setTimeout(() => {
-    if (stopping) return;
+  if (stopping) return;
+  timers.set(loop, setTimeout(() => {
     const started = Date.now();
     const job = loop.run().then(
       () => undefined,
@@ -100,7 +100,7 @@ console.info(`${new Date().toISOString()} brain ingest: ${LOOPS.map(loop => loop
 for (const signal of ["SIGTERM", "SIGINT"] as const) {
   process.on(signal, () => {
     stopping = true;
-    for (const timer of timers) clearTimeout(timer);
+    for (const timer of timers.values()) clearTimeout(timer);
     // let runs in flight finish (launchd gives 20 s before SIGKILL), then close
     const grace = Promise.withResolvers<void>();
     setTimeout(grace.resolve, 15_000);
