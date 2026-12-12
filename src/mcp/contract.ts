@@ -32,7 +32,7 @@ export const MCP_TOOLS = {
   },
   search: {
     description:
-      `Search everything ${OS} life touched, verbatim: texts, mail, records, calendar, X bookmarks, saved pages, research notes, chats, coding turns, notes and skills. Dates and people in the query are understood. Each result is strong or weak; nothing_strong means no strong answer was found. Coding-session hits require fetch regardless of strength: a short turn cannot establish whether the full session answers. Use session_search for full transcripts, sessions for a complete time-window list. Look-alikes fold into one result; folded lists them oldest first. exact: true finds the query word for word, case-insensitive, newest first. Filters: person, source, from/to (YYYY-MM-DD or ISO). Open results before citing them.`,
+      `Search ${OS} record: texts, mail, records, calendar, bookmarks, saves, research, chats, coding turns, notes and skills. Pass a result's chunk to fetch to open its quote before citing it. Weak results share words or meaning but may not answer. nothing_strong means no strong answer was found. Open coding hits even when weak: a short turn cannot establish whether the full session answers. Use session_search for transcripts, sessions for a complete time window. folded lists related items oldest first. exact: true matches literally, case-insensitive, newest first. Filters: person, source, from/to (YYYY-MM-DD or ISO).`,
     input: z.object({
       query: z.string(),
       person: PERSON,
@@ -66,7 +66,7 @@ export const MCP_TOOLS = {
   },
   fetch: {
     description:
-      `Open one thing by id: a search result (or <id>#<chunk>); a full session (session:<id>) or its exact matching entry (session:<id>#<entry>); ${PROFILE_ON ? `a library card (card:…); ${OS} profile (profile); or now` : "or a library card (card:…)"}. Sessions render prompts and answers in full, tool calls on one line and tool results' first line, in 8 KB pages. A selected tool-result entry expands to its indexed 2 KB so its match can be read. Session text is redacted and scoped; private sessions cannot be opened.`,
+      `Pass the search result's chunk as id to open its quote. For the whole document, use its id with page (zero-based). Open a full session (session:<id>) or the selected entry (session:<id>#<entry>); ${PROFILE_ON ? `a library card (card:…); ${OS} profile (profile); or now` : "or a library card (card:…)"}. Sessions render prompts and answers in full, tool calls on one line and tool results' first line, in 8 KB pages. A selected tool result expands to its indexed 2 KB. Private sessions cannot be opened.`,
     input: z.object({ id: z.string(), page: z.number().optional(), private: z.boolean().optional().describe(`Open something ${O} marked private; only when ${OWNER.they} asks about it`) }),
   },
   changes: {
