@@ -1,0 +1,128 @@
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { zstdCompressSync } from "node:zlib";
+import pg from "pg";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { resolveCitations } from "../memory/citations.js";
+import { read, search } from "../memory/search.js";
+import { freshDatabase, schemaSql } from "../testdb.js";
+import { fetchSession, listSessions, searchSessions } from "./search.js";
+import { parseSession } from "./sources.js";
+import { ingestSessions, storeSession } from "./store.js";
+
+const life = { life: true };
+const agent = { name: "helper", signer: "helper", scopes: ["life" as const] };
+const receipts = ["owner", "another", "reply", "reply:1:call:0", "reply:1:result:0", "card:0:answer", "retry"];
+const pointer = (entry: string) => `session:dr:thread#${entry}`;
+const stamp = "2026-12-01T13:20:41.002";
+function archive(runId: string) {
+  const message = (id: string, run: string, role: string, blocks: unknown[]) => ({ type: "message", row: {
+    id, runId: run, role, trigger: "user", createdAt: stamp, blocks,
+  } });
+  const text = (text: string) => ({ kind: "text", text });
+  return Buffer.from([
+    { type: "thread", row: { id: "thread" } },
+    message("owner", runId, "user", [text("winterberry one")]),
+    message("other", "public", "user", [text("carnation correction")]),
+    message("another", runId, "user", [text("winterberry two")]),
+    message("reply", runId, "bot", [text("winterberry three"), { kind: "steps", calls: [{ tool: "read", input: "winterberry four", note: "winterberry five" }] }]),
+    message("card", runId, "bot", [{ kind: "ask", text: "winterberry six", actions: [], answer: "winterberry seven" }]),
+    message("retry", "retry", "bot", [text("winterberry retry")]),
+    message("silent", runId, "user", []),
+  ].map(row => JSON.stringify(row)).join("\n"));
+}
+
+describe.runIf(!!process.env.TEST_DATABASE_URL)("chat privacy", () => {
+  let pool: pg.Pool, reader: pg.Pool, dir: string;
+  async function save(run: string) {
+    const raw = archive(run);
+    const archivePath = join(dir, `${run}.jsonl.zst`);
+    await writeFile(archivePath, zstdCompressSync(raw));
+    await storeSession(pool, { transcript: parseSession(raw, "dross", "rakazo:threads/thread")!, archivePath, sourceBytes: raw.length, sourceFingerprint: run });
+  }
+  beforeEach(async () => {
+    const db = await freshDatabase("private_chat");
+    pool = db.pool;
+    reader = new pg.Pool({ connectionString: db.url, options: "-c role=memory_reader" });
+    dir = await mkdtemp(join(tmpdir(), "chat-privacy-"));
+    await pool.query(`CREATE TABLE public.messages (id text, "threadId" text, "runId" text);
+      CREATE TABLE public.runs (id text, "threadId" text, "sourceMessageId" text);
+      INSERT INTO public.messages VALUES ('owner','thread','original'), ('future','thread','original');
+      INSERT INTO public.runs VALUES ('retry','thread','owner');
+      INSERT INTO memory.private(target,by) VALUES ('chat:turn:original','test')`);
+    await save("original");
+  });
+  afterEach(async () => { await reader?.end(); await pool?.end(); if (dir) await rm(dir, { recursive: true, force: true }); });
+
+  it("protects every prompt, answer, card and subentry of an early-marked run, not the intervening correction", async () => {
+    for (const db of [pool, reader]) {
+      for (const exact of [true, false]) expect((await searchSessions(db, { query: "winterberry", exact }, life)).results).toEqual([]);
+      expect((await listSessions(db, { from: "2026-11-30" }, life)).sessions).toMatchObject([{ first_prompt_line: "carnation correction", prompt_count: 1 }]);
+      await expect(fetchSession(db, pointer("reply"), undefined, life)).rejects.toThrow("No entry");
+      const page = await fetchSession(db, pointer("other"), undefined, life);
+      expect(page.text).toContain("carnation correction");
+      expect(page.text).not.toContain("winterberry");
+      const states = await resolveCitations(db, agent, [...receipts, "other"].map(entry => ({ id: pointer(entry) })));
+      expect(states.map(row => row.state)).toEqual([...receipts.map(() => "unavailable"), "evidence"]);
+    }
+    expect((await reader.query("SELECT entry FROM memory.session_parts")).rows).toEqual([{ entry: "other" }]);
+    expect((await reader.query("SELECT * FROM memory.session_parts_containing('winterberry')")).rows).toEqual([]);
+    expect((await pool.query("SELECT message_id FROM memory.hidden_chat() WHERE message_id='future'")).rows).toHaveLength(1);
+  });
+
+  it("never opens a session-marked raw chat copy or chunk in SQL or an explicit life search, but keeps ordinary item access", async () => {
+    await pool.query(`INSERT INTO memory.items(id,source,ext_id,kind,thread,at,body,hash,origin,meta)
+      VALUES ('chat:turn:original','chat','turn:original','message','thread',now(),'forsythia raw','v','event','{}'),
+             ('legacy','chat','legacy','message','thread',now(),'forsythia alias','v','context','{"runId":"original"}'),
+             ('chat:turn:ok','chat','turn:ok','message','thread',now()+interval '1 hour','juniper','v','event','{}');
+      INSERT INTO memory.chunks(item_id,part,start_at,end_at,heading,people,context,text,embed_hash,embedding)
+        SELECT id,0,0,length(body),'','','',body,'fixture',array_fill(1::real,ARRAY[1024])::halfvec FROM memory.items`);
+    const access = { life: true, private: true };
+    try {
+      expect((await read(reader, "chat:turn:original", undefined, access)).text).toBe("forsythia raw");
+      for (const target of [pointer("owner"), "session:dr:thread"]) {
+        await pool.query("INSERT INTO memory.private(target,by) VALUES ($1,'test')", [target]);
+        try {
+          for (const db of [pool, reader]) {
+            for (const id of ["chat:turn:original", "legacy#0"]) await expect(read(db, id, undefined, access)).rejects.toThrow("Nothing in memory");
+            expect((await search(db, { query: "forsythia", exact: true, private: true })).results).toEqual([]);
+          }
+          expect((await reader.query("SELECT body FROM memory.items WHERE body LIKE 'forsythia%'")).rows).toEqual([]);
+          expect((await reader.query("SELECT text FROM memory.chunks WHERE text ||| 'forsythia'")).rows).toEqual([]);
+          if (target.includes("#")) expect(JSON.stringify(await read(reader, "chat:turn:ok", undefined, access))).not.toContain("forsythia");
+        } finally { await pool.query("DELETE FROM memory.private WHERE target=$1", [target]); }
+      }
+      expect((await read(reader, "legacy#0", undefined, access)).text).toBe("forsythia alias");
+    } finally { await pool.query("DELETE FROM memory.items"); }
+  });
+
+  it("recovers unchanged historical archives, retains links after a reassignment, and respects each original mark independently", async () => {
+    await pool.query("UPDATE memory.sessions SET chat_runs=NULL");
+    expect((await searchSessions(reader, { query: "winterberry", exact: true }, life)).results).toEqual([]);
+    await pool.query(await schemaSql());
+    await ingestSessions(pool, { archiveRoot: dir, drossPool: pool });
+    await pool.query("DROP TABLE public.messages, public.runs");
+    await save("reassigned");
+    await save("reassigned");
+    const { rows: [links] } = await pool.query("SELECT chat_runs FROM memory.sessions WHERE id='dr:thread'");
+    expect(links.chat_runs.owner.sort()).toEqual(["original", "reassigned", "retry"]);
+    expect(links.chat_runs.silent.sort()).toEqual(["original", "reassigned"]);
+    expect((await searchSessions(reader, { query: "winterberry" }, life)).results).toEqual([]);
+    await pool.query(`INSERT INTO memory.items(id,source,ext_id,kind,thread,at,body,hash,origin) VALUES
+      ('chat:turn:reassigned','chat','turn:reassigned','message','thread',now(),'winterberry','v','event'),
+      ('chat:turn:public','chat','turn:public','message','thread',now()+interval '1 day','carnation','v','event')`);
+    await expect(read(reader, "chat:turn:reassigned")).rejects.toThrow("Nothing in memory");
+    expect(JSON.stringify(await read(reader, "chat:turn:public"))).not.toContain("winterberry");
+    for (const target of ["session:dr:thread#owner", "card:card", "chat:reply", "session:dr:thread", "thread:chat:thread"]) {
+      await pool.query("INSERT INTO memory.private(target,by) VALUES ($1,'test')", [target]);
+      await pool.query("DELETE FROM memory.private WHERE target='chat:turn:original'");
+      expect((await search(reader, { query: "winterberry", exact: true })).results).toEqual([]);
+      expect((await searchSessions(reader, { query: "winterberry", exact: true }, life)).results).toEqual([]);
+      expect(await resolveCitations(reader, agent, [{ id: "chat:turn:reassigned" }, { id: pointer("reply") }])).toEqual([{ state: "unavailable" }, { state: "unavailable" }]);
+      await pool.query("DELETE FROM memory.private WHERE target=$1", [target]);
+      expect((await searchSessions(reader, { query: "winterberry", exact: true }, life)).results).toHaveLength(1);
+      expect((await read(reader, "chat:turn:reassigned")).text).toBe("winterberry");
+    }
+  });
+});

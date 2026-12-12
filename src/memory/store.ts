@@ -144,7 +144,8 @@ export async function writeItems(pool: Pool, items: readonly ItemInput[]): Promi
   for (const raw of items) {
     const item = { ...raw, title: cleanText(raw.title), body: cleanText(raw.body) };
     // the mark joins the hash only when set, so marking an item rewrites it and every unmarked item keeps its hash
-    const hash = sha256(JSON.stringify([item.title, item.at.toISOString(), item.body, item.people ?? [], item.handles ?? [], item.thread_title ?? null, ...(item.agent ? [item.agent] : [])]));
+    const hash = sha256(JSON.stringify([item.title, item.at.toISOString(), item.body, item.people ?? [], item.handles ?? [], item.thread_title ?? null,
+      ...(item.agent ? [item.agent] : []), ...(item.origin === "page" ? [item.meta?.citations] : [])]));
     const have = byId.get(item.id) ?? (item.ext_id ? byExt.get(`${item.source}\u0000${item.ext_id}`) : undefined);
     if ((have?.hash === hash && !item.force) || (have?.origin === "event" && item.origin === "context")) continue;
     changed.push({ ...item, id: have?.id ?? item.id, hash });

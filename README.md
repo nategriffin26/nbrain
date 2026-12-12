@@ -54,6 +54,7 @@ What a coding agent gets for "cut the 0.5 release" in the nbrain repo, for a mad
 | `sessions` | work, life | Complete, unranked session list for a time window, project or harness |
 | `session_search` | work, life | Local BM25 or exact search over full transcripts, with matching-entry receipts |
 | `fetch` | work, life, archive | An item, session or exact session entry in 8 KB pages; also a library card, profile or now |
+| `citations` | work, life, archive | Check a batch of source IDs and optional revisions in order, without returning their text |
 | `changes` | work, life | What came in since a time, grouped by thread, with a count per source |
 | `sql` | archive | One read-only `SELECT` over schema `memory`, up to 100 rows |
 | `person` | life | Who someone is: relationship, other names, handles, records, last threads |

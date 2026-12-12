@@ -112,9 +112,9 @@ export function toolScope(name: string | null, input: unknown): SessionScope {
   const provenance = `${name ?? ""} ${json(input)}`;
   if (/(?:^|[^a-z])(?:gmail|apple[-_ .]messages|imessage|apple[-_ .]calendar|google[-_ .]calendar)(?:[^a-z]|$)/i.test(provenance)
     || /tools[.\["'\s]+(?:messages|calendar)(?:[^a-z]|$)/i.test(provenance)
-    || /(?:nbrain|dross[-_]memory)[._:/-]+(?:brief|search|fetch|changes|person|sql|records|library)(?:[^a-z]|$)/i.test(provenance)
-    || /(?:^|[._:/-])memory[._:/-]+(?:brief|search|fetch|changes|person|sql|records|library)(?:[^a-z]|$)/i.test(name ?? "")
-    || /\btools\.memory\.(?:brief|search|fetch|changes|person|sql|records|library)\b/i.test(provenance)
+    || /(?:nbrain|dross[-_]memory)[._:/-]+(?:brief|search|fetch|citations|changes|person|sql|records|library)(?:[^a-z]|$)/i.test(provenance)
+    || /(?:^|[._:/-])memory[._:/-]+(?:brief|search|fetch|citations|changes|person|sql|records|library)(?:[^a-z]|$)/i.test(name ?? "")
+    || /\btools\.memory\.(?:brief|search|fetch|citations|changes|person|sql|records|library)\b/i.test(provenance)
     || /(?:nbrain|dross[-_]memory)[\s\S]*["']?scope["']?\s*:\s*["']life["']/i.test(provenance)) return "life";
   return "work";
 }
@@ -278,9 +278,12 @@ export function parseSession(raw: Buffer, harness: SessionHarness, originalPath:
       result.id = `dr:${header.id}`;
       result.project = string(header.botId);
       result.started = iso(header.createdAt);
+      const runs: Record<string, string[]> = result.chatRuns = Object.create(null);
       for (const r of rows) {
         if (r.type !== "message") continue;
         const m = row(r.row), entry = String(m.id), at = m.createdAt, role = String(m.role);
+        const run = string(m.runId);
+        runs[entry] = run ? [run] : [];
         time(at);
         const blocks = array(m.blocks).map(row);
         const body = blocks.filter(b => !["thinking", "reasoning", "redacted_thinking"].includes(String(b.kind ?? b.type)))

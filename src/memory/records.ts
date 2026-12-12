@@ -216,7 +216,8 @@ export async function prepareReader(pool: Pool): Promise<void> {
   await pool.query("DO $$ BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'memory_reader') THEN CREATE ROLE memory_reader NOLOGIN; END IF; END $$");
   await pool.query("GRANT USAGE ON SCHEMA memory TO memory_reader");
   await pool.query("GRANT SELECT ON ALL TABLES IN SCHEMA memory TO memory_reader");
-  await pool.query("GRANT EXECUTE ON FUNCTION memory.hidden_session_ids(), memory.session_parts_containing(text) TO memory_reader");
+  await pool.query(`GRANT EXECUTE ON FUNCTION memory.hidden_session_ids(), memory.hidden_session_parts(), memory.hidden_chat(),
+    memory.hidden_sources(), memory.restricted_items(), memory.session_parts_containing(text) TO memory_reader`);
 }
 
 const MAX_ROWS = 100;

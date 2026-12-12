@@ -44,6 +44,7 @@ import { type Agent, type Call, has, inReach, isContent, type Reach, reachOf, Sc
 import { createAuth, requestCaller } from "./auth.js";
 import { WRITE_TOOLS } from "./writes.js";
 import { changes } from "../memory/changes.js";
+import { type Citation, resolveCitations } from "../memory/citations.js";
 import { personPage } from "../memory/people.js";
 import { query } from "../memory/records.js";
 import { read, resolvePerson, search, type SearchInput } from "../memory/search.js";
@@ -142,7 +143,7 @@ async function fetchScoped(agent: Agent, id: string, page?: number, privateItems
     const item = await markOf(itemId);
     if (item && !inReach(reach, item)) throw new ScopeError(`Not in ${agent.name}'s scope: ${itemId} is ${item.source}; this token may open only ${reach.sources.join(", ")} and its own agent's part.`);
   }
-  const item = await read(reader, want, page, { private: privateItems, life: has(agent, "life") });
+  const item = await read(reader, want, page, { private: privateItems, life: has(agent, "life"), reach });
   return { ...item, metadata: { source: item.source, kind: item.kind, date: item.date } };
 }
 
@@ -157,6 +158,7 @@ const TOOLS: Record<string, Tool> = {
   sessions: { ...MCP_TOOLS.sessions, scopes: ["work", "life"], run: (call, args) => listSessions(reader, args as SessionWindow, { life: has(call.agent, "life") }) },
   session_search: { ...MCP_TOOLS.session_search, scopes: ["work", "life"], run: (call, args) => searchSessions(reader, args as unknown as SessionSearchInput, { life: has(call.agent, "life") }) },
   fetch: { ...MCP_TOOLS.fetch, scopes: ["work", "life", "archive"], run: (call, args) => fetchScoped(call.agent, String(args.id), args.page as number | undefined, args.private === true) },
+  citations: { ...MCP_TOOLS.citations, scopes: ["work", "life", "archive"], run: (call, args) => resolveCitations(call.reader, call.agent, args.citations as Citation[]) },
   changes: {
     ...MCP_TOOLS.changes, scopes: ["work", "life"],
     run: async (call, args) => changes(reader, { since: String(args.since), ...(await scoped(call.agent, args.source)), ...(args.person ? { person: String(args.person) } : {}), ...(args.limit ? { limit: Number(args.limit) } : {}) }),

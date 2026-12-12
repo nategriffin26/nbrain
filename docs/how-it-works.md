@@ -24,7 +24,7 @@ These arrive without a connector:
 - `chat`: conversations your own bots write into `brain.events` as `chat.turn` events. No connector for them ships here. A writer that files a turn for one of your agents (`data.agent` on the event) makes it that agent's part of the record.
 - `saved` and `research`: what the `save` tool or `nbrain save` keeps. `nbrain save … --as research` stores a research write-up as source `research`: searchable by work tokens, never carded.
 - `note`: what agents leave with `remember`, searchable at once. A note kept with a work token is that agent's part.
-- `pages-<agent>`: the Markdown pages each agent in `AGENT_PAGES` keeps about itself and you, one item per page, searchable within a minute of a change and marked as that agent's part. A rewritten page replaces its item and a deleted one is dropped, so search shows each page as it now stands. Journals (`journal/`) and hidden folders are left out: a journal is the agent's dated log of turns the record already holds, and what lasts from it moves into the pages.
+- `pages-<agent>`: the Markdown pages each agent keeps in `AGENT_PAGES`. A Git notebook contributes only committed files, even when a file has unsaved changes or a staged deletion. Other folders contribute their files on disk. The index skips journals, hidden folders and symlinks. It replaces changed pages and removes deleted pages within a minute. Marking a source private hides a page that cites it immediately. The next pass indexes the remaining lines.
 
 An item can be marked as one agent's part of the record (`memory.items.agent`): its pages, its chats, and anything else a writer files for it, such as a work agent's work items. Unmarked items are your own record.
 
@@ -67,6 +67,8 @@ Pass a result's `chunk` to `fetch` to open its quote, including the end of a pas
 
 `fetch` opens one result (or `<id>#<chunk>`) in 8 KB pages with the people on it and the neighbouring messages of its thread; it also opens a library card (`card:…`), the profile (`profile`) or now (`now`). `changes` lists what arrived since a time ("yesterday", "this morning", "3 days ago", "Monday" for the most recent one, a date), newest first, grouped by thread, with a count per source. `person` answers who someone is. `sql` runs one read-only `SELECT` over schema `memory` as a role that can read nothing else; it is the way to count, sum or pick the latest.
 
+`citations` checks multiple sources in one call. Pass `{"citations":[{"id":"session:dr:thread#message"},{"id":"imessage:42"}]}`. The results follow the same order. Include `revision` alongside `id` to check for an edit. A missing, private or inaccessible source returns `{"state":"unavailable"}`. Use `fetch` to read the original. An elapsed calendar slot says nothing about whether anyone attended.
+
 ### Session recall
 
 The `sessions` connector retains raw JSONL bytes in `$BRAIN_HOME/sessions/<harness>/<month>/<id>.<digest>.jsonl.zst`. SQLite sessions and Dross threads are exported as JSONL rows. Each changed version is written once; the catalog moves to it only after redaction and projection commit. A missing source does not remove its archive. After 24 hours idle, an older version may be pruned only when its freshly verified bytes exactly prefix the latest verified version; divergent history remains.
@@ -82,6 +84,8 @@ The `sessions` connector retains raw JSONL bytes in `$BRAIN_HOME/sessions/<harne
 Only direct user messages in Dross count as prompts. Webhooks and messages in test bots (names starting with `ZZ`) remain in the transcript. Decision cards include the terms shown and the selected label or typed reply. Credential and code inputs are excluded. In omp, the launcher's report instructions identify a worker brief. Later messages you type in that session still count as prompts.
 
 Coding sessions are work scope; Dross threads and life-tool results require life scope. Nested Executor calls and persistent evaluation cells retain life provenance. A session private mark hides it and its descendants from session listing, search, fetch and SQL, without a private-read override. The existing brief, profile and curator continue to use owner turns, not the full transcript index. Session hits carry no answer-strength verdict: fetch receipts before citing them.
+
+Use `private` with `session:dr:<thread>#<message>` to hide that Dross message and its runs, including replies, tool calls, cards and retries. Other turns in the thread stay visible. Use `session:dr:<thread>` for the whole conversation. Both forms hide the corresponding chat copies even in SQL and with `private: true`. To undo a mark, pass the same ID and `private: false`.
 
 ### Records
 

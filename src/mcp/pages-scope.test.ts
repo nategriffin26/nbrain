@@ -76,8 +76,10 @@ describe.runIf(!!process.env.TEST_DATABASE_URL)("a work agent sees its own pages
     symlinkSync(join(home, "dot-dross", "secrets.env"), join(home, "projects", "secrets-link"));
     linkSync(join(home, "dot-dross", "secrets.env"), join(home, "projects", "secrets-copy"));
     symlinkSync(join(home, "helper", "MEMORY.md"), join(home, "link.md"));
+    const reader = new URL(database.url);
+    reader.searchParams.set("options", "-c role=memory_reader");
     child = spawn(process.execPath, ["--import", "tsx", "src/mcp/server.ts"], {
-      env: { ...process.env, BRAIN_HOME: brain, BRAIN_LOGS: `${brain}/logs`, BRAIN_CONTEXT: `${brain}/context`, MEMORY_MCP_HOME: `${brain}/memory-mcp`, MEMORY_MCP_PORT: "8933", MEMORY_RO_DATABASE_URL: database.url, MEMORY_WRITER_DATABASE_URL: database.url, PUBLIC_URL: "", OWNER_TAILSCALE_LOGIN: "", AGENT_PAGES: `helper=${home}/helper,scout=${home}/scout`, AGENT_FOLDERS: `scout=${home}/projects` },
+      env: { ...process.env, BRAIN_HOME: brain, BRAIN_LOGS: `${brain}/logs`, BRAIN_CONTEXT: `${brain}/context`, MEMORY_MCP_HOME: `${brain}/memory-mcp`, MEMORY_MCP_PORT: "8933", MEMORY_RO_DATABASE_URL: reader.href, MEMORY_WRITER_DATABASE_URL: database.url, PUBLIC_URL: "", OWNER_TAILSCALE_LOGIN: "", AGENT_PAGES: `helper=${home}/helper,scout=${home}/scout`, AGENT_FOLDERS: `scout=${home}/projects` },
       stdio: ["ignore", "pipe", "pipe"],
     });
     const { promise, resolve, reject } = Promise.withResolvers<void>();
@@ -108,6 +110,33 @@ describe.runIf(!!process.env.TEST_DATABASE_URL)("a work agent sees its own pages
   }
   const Found = z.object({ results: z.array(z.object({ id: z.string() })) });
   const found = (result: { structuredContent?: unknown }) => Found.parse(result.structuredContent).results.map(hit => hit.id).sort();
+
+  it("returns citation states in caller order, scoping each ID without revealing hidden receipts", async () => {
+    const client = await as("scout");
+    const id = "chat:turn:scout-1";
+    const citations = [{ id }, { id: "chat:turn:rover-1" }, { id, revision: "old" }, { id: "missing" }];
+    const request = await client.callTool({ name: "citations", arguments: { citations } });
+    const answer = z.object({ content: z.tuple([z.object({ text: z.string() })]) }).parse(request).content[0].text;
+    expect(JSON.parse(answer)).toEqual([
+      { state: "evidence", cited: expect.objectContaining({ id }) }, { state: "unavailable" },
+      { state: "changed", cited: expect.objectContaining({ id }) }, { state: "unavailable" },
+    ]);
+    for (const invalid of [null, 23, true, [], { id: false }, { id, revision: [] }, { constructor: id }]) {
+      expect((await client.callTool({ name: "citations", arguments: { citations: [invalid] } })).isError).toBe(true);
+    }
+  });
+
+  it("does not include another agent's words as the neighbor of an accessible chat message", async () => {
+    const client = await as("scout");
+    await pool.query(`UPDATE memory.items SET thread='scout-thread',at=at+interval '1 minute' WHERE id='chat:turn:rover-1'`);
+    try {
+      const result = await client.callTool({ name: "fetch", arguments: { id: "chat:turn:scout-1" } });
+      expect(result.structuredContent).toMatchObject({ id: "chat:turn:scout-1" });
+      expect(JSON.stringify(result)).not.toMatch(/customer escalation|rover-1/);
+    } finally {
+      await pool.query(`UPDATE memory.items SET thread='rover-thread',at=at-interval '1 minute' WHERE id='chat:turn:rover-1'`);
+    }
+  });
 
   it("control: the personal agent (life scope) finds every fixture, so a work search that finds none of them proves the scope", async () => {
     const helper = await as("helper");

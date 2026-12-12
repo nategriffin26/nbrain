@@ -75,9 +75,11 @@ class Sql {
 }
 
 /** Apply this to every path that can expose an item, including conversation neighbours and record provenance. */
-export function visibleSql(alias: string): string {
-  return `NOT EXISTS (SELECT 1 FROM memory.private v WHERE v.target = ${alias}.id OR v.target = 'thread:' || ${alias}.source || ':' || ${alias}.thread OR v.target = 'session:' || CASE WHEN ${alias}.source = 'chat' THEN 'dr:' ELSE '' END || ${alias}.thread)
-    AND (${alias}.source <> 'record' OR NOT EXISTS (SELECT 1 FROM memory.items s JOIN memory.private v ON v.target = s.id OR v.target = 'thread:' || s.source || ':' || s.thread WHERE s.id = coalesce(${alias}.meta->>'item', ${alias}.meta->'sources'->0->>'item')))`;
+export function visibleSql(alias: string, privateItems = false): string {
+  const allowed = `${alias}.id NOT IN (SELECT memory.restricted_items())`;
+  if (privateItems) return allowed;
+  return `${allowed} AND ${alias}.id NOT IN (SELECT memory.hidden_sources())
+    AND NOT EXISTS (SELECT 1 FROM memory.private v WHERE v.target = 'thread:' || ${alias}.source || ':' || ${alias}.thread OR v.target = 'session:' || CASE WHEN ${alias}.source = 'chat' THEN 'dr:' ELSE '' END || ${alias}.thread)`;
 }
 
 /** Superseded typed records remain fetchable history, not current search or changes results. */
@@ -272,7 +274,7 @@ export async function search(pool: Pool, input: SearchInput, now = new Date()): 
   const limit = Math.min(30, Math.max(1, Math.round(input.limit ?? 10)));
   const sql = new Sql();
   const clauses = ["i.source <> 'memory'", currentSql("i")];
-  if (!input.private) clauses.push(visibleSql("i"));
+  clauses.push(visibleSql("i", input.private));
   const includeCodes = /\b(codes?|otp|one[- ]time|password|passcode|2fa|verification|authenticate|\d{4,8})\b/i.test(input.query);
   if (!includeCodes) clauses.push(withoutCodes("i"));
   if (input.cards) {
@@ -367,11 +369,11 @@ export async function search(pool: Pool, input: SearchInput, now = new Date()): 
   const fusedOrder = input.trace ? order.map(each => each.item) : [];
   // the judged head, and room for the texts a conversation already shows
   const details = await hitRows(pool, order.slice(0, Math.max(JUDGE_TOP, limit * 2)).map(each => each.id));
-  const head = order.slice(0, JUDGE_TOP);
+  const head = order.slice(0, JUDGE_TOP).filter(each => details.has(each.id));
   const rows = [...details.values()];
   const records = rows.flatMap(row => best.get(row.item_id)?.record ?? []);
   const [talk, bodies] = await Promise.all([
-    conversations(pool, rows.filter(row => row.thread !== null && (row.source === "imessage" || row.source === "chat" && row.origin === "context")).map(row => row.item_id), input.private, includeCodes),
+    conversations(pool, rows.filter(row => row.thread !== null && (row.source === "imessage" || row.source === "chat" && row.origin === "context")).map(row => row.item_id), input, includeCodes),
     pool.query<{ id: string; body: string }>("SELECT id, body FROM memory.items WHERE id = ANY($1) AND NOT (source = 'imessage' AND thread IS NOT NULL)", [[...rows.map(row => row.item_id), ...records]]),
   ]);
   const body = new Map(bodies.rows.map(row => [row.id, row.body]));
@@ -410,7 +412,7 @@ export async function search(pool: Pool, input: SearchInput, now = new Date()): 
   }
   const strong = (row: HitRow) => strengths.get(row.id)!;
   candidates.sort((a, b) => Number(strong(b) === "strong") - Number(strong(a) === "strong"));
-  const entries = await groupHits(pool, candidates, talk, limit, input.private, includeCodes);
+  const entries = await groupHits(pool, candidates, talk, limit, input, includeCodes);
   const results = await renderHits(pool, entries, words, row => {
     const record = body.get(best.get(row.item_id)?.record ?? "");
     return {
@@ -430,7 +432,7 @@ interface HitRow { id: number; item_id: string; part: number; start_at: number; 
 
 interface HitGroup { row: HitRow; lines?: Line[]; joined: boolean; more: number; folded: NonNullable<Result["folded"]> }
 
-async function groupHits(pool: Pool, candidates: HitRow[], talk: Map<string, Line[]>, limit: number, privateItems = false, includeCodes = false): Promise<HitGroup[]> {
+async function groupHits(pool: Pool, candidates: HitRow[], talk: Map<string, Line[]>, limit: number, input: SearchInput, includeCodes: boolean): Promise<HitGroup[]> {
   const entries: HitGroup[] = [];
   const shown = new Map<string, HitGroup>();
   const folded = new Map<string, HitGroup>();
@@ -462,7 +464,7 @@ async function groupHits(pool: Pool, candidates: HitRow[], talk: Map<string, Lin
     }
   }
   await Promise.all(entries.filter(entry => entry.joined).map(async entry => {
-    const between = await span(pool, entry.row, entry.lines![0]!.at, entry.lines!.at(-1)!.at, privateItems, includeCodes);
+    const between = await span(pool, entry.row, entry.lines![0]!.at, entry.lines!.at(-1)!.at, input, includeCodes);
     if (between.length <= JOINED_LINES) entry.lines = between;
   }));
   for (const entry of entries) entry.folded.sort((a, b) => a.date.localeCompare(b.date) || a.id.localeCompare(b.id));
@@ -486,8 +488,8 @@ async function exactSearch(pool: Pool, input: SearchInput, where: string, sql: S
       SELECT r.same_as, r.org, r.ref FROM memory.records r WHERE r.item_id = i.id AND r.type IN ('order', 'appointment') ORDER BY r.at DESC LIMIT 1
     ) rec ON true ORDER BY i.at DESC, i.id`, sql.params);
   const candidates = rows.map(row => ({ ...row, at: new Date(row.at) }));
-  const talk = await conversations(pool, candidates.filter(row => row.thread !== null && (row.source === "imessage" || row.source === "chat" && row.origin === "context")).map(row => row.item_id), input.private, includeCodes);
-  const entries = await groupHits(pool, candidates, talk, limit, input.private, includeCodes);
+  const talk = await conversations(pool, candidates.filter(row => row.thread !== null && (row.source === "imessage" || row.source === "chat" && row.origin === "context")).map(row => row.item_id), input, includeCodes);
+  const entries = await groupHits(pool, candidates, talk, limit, input, includeCodes);
   const results = await renderHits(pool, entries, [], row => ({ text: row.text, strength: "strong", why: "exact" }), input.query);
   const ids = candidates.map(row => row.item_id);
   return { results, ...(results.length ? {} : { nothing_strong: true }), channels: { exact: candidates.length },
@@ -546,26 +548,36 @@ interface Line { id: string; at: Date; who: string; body: string }
 
 const LINE = `m.id, m.at, m.body, CASE WHEN m.from_me THEN ${OWNER_SQL} ELSE coalesce((SELECT p.name FROM memory.item_people r JOIN memory.people p ON p.id = r.person_id WHERE r.item_id = m.id AND r.role = 'sender' AND NOT (p.kind = 'person' AND m.source = 'imessage' AND m.sender ~ '^[0-9]{1,6}$') LIMIT 1), m.sender_name, m.sender, '') END AS who`;
 
+function neighborFilter(input: Pick<SearchInput, "reach" | "private">, params: unknown[], includeCodes = true) {
+  const conditions = [visibleSql("m", input.private)];
+  if (!includeCodes) conditions.push(withoutCodes("m"));
+  if (input.reach) conditions.push(reachSql("m", `$${params.push(input.reach.sources)}`, `$${params.push(input.reach.agent)}`));
+  return conditions.join(" AND ");
+}
+
 /** Each text's conversation: the messages of its thread BEFORE ahead of it and AFTER behind it within a day, itself included. */
-async function conversations(pool: Pool, ids: string[], privateItems = false, includeCodes = false): Promise<Map<string, Line[]>> {
+async function conversations(pool: Pool, ids: string[], input: SearchInput, includeCodes: boolean): Promise<Map<string, Line[]>> {
   if (ids.length === 0) return new Map();
   const columns = "m.id, m.at, m.from_me, m.sender, m.sender_name, m.body, m.source";
+  const params: unknown[] = [ids];
+  const filter = neighborFilter(input, params, includeCodes);
   const { rows } = await pool.query<Line & { hit: string }>(
     `SELECT h.id AS hit, ${LINE}
      FROM memory.items h CROSS JOIN LATERAL (
-       (SELECT ${columns} FROM memory.items m WHERE m.source = h.source AND m.thread = h.thread AND m.at < h.at AND m.at > h.at - interval '1 day' ${privateItems ? "" : `AND ${visibleSql("m")}`} ${includeCodes ? "" : `AND ${withoutCodes("m")}`} ORDER BY m.at DESC LIMIT ${BEFORE})
+       (SELECT ${columns} FROM memory.items m WHERE m.source = h.source AND m.thread = h.thread AND m.at < h.at AND m.at > h.at - interval '1 day' AND ${filter} ORDER BY m.at DESC LIMIT ${BEFORE})
        UNION ALL
-       (SELECT ${columns} FROM memory.items m WHERE m.source = h.source AND m.thread = h.thread AND m.at >= h.at AND m.at < h.at + interval '1 day' ${privateItems ? "" : `AND ${visibleSql("m")}`} ${includeCodes ? "" : `AND ${withoutCodes("m")}`} ORDER BY m.at LIMIT ${AFTER + 1})
+       (SELECT ${columns} FROM memory.items m WHERE m.source = h.source AND m.thread = h.thread AND m.at >= h.at AND m.at < h.at + interval '1 day' AND ${filter} ORDER BY m.at LIMIT ${AFTER + 1})
      ) m
-     WHERE h.id = ANY($1) ORDER BY h.id, m.at, m.id`, [ids]);
+     WHERE h.id = ANY($1) ORDER BY h.id, m.at, m.id`, params);
   const talk = new Map<string, Line[]>();
   for (const { hit, ...line } of rows) talk.set(hit, [...(talk.get(hit) ?? []), { ...line, at: new Date(line.at) }]);
   return talk;
 }
 
 /** The messages of a hit's thread from `from` to `to`, one more than JOINED_LINES at most. */
-async function span(pool: Pool, hit: HitRow, from: Date, to: Date, privateItems = false, includeCodes = false): Promise<Line[]> {
-  const { rows } = await pool.query<Line>(`SELECT ${LINE} FROM memory.items m WHERE m.source = $1 AND m.thread = $2 AND m.at BETWEEN $3 AND $4 ${privateItems ? "" : `AND ${visibleSql("m")}`} ${includeCodes ? "" : `AND ${withoutCodes("m")}`} ORDER BY m.at, m.id LIMIT ${JOINED_LINES + 1}`, [hit.source, hit.thread, from, to]);
+async function span(pool: Pool, hit: HitRow, from: Date, to: Date, input: SearchInput, includeCodes: boolean): Promise<Line[]> {
+  const params: unknown[] = [hit.source, hit.thread, from, to];
+  const { rows } = await pool.query<Line>(`SELECT ${LINE} FROM memory.items m WHERE m.source = $1 AND m.thread = $2 AND m.at BETWEEN $3 AND $4 AND ${neighborFilter(input, params, includeCodes)} ORDER BY m.at, m.id LIMIT ${JOINED_LINES + 1}`, params);
   return rows.map(line => ({ ...line, at: new Date(line.at) }));
 }
 
@@ -600,11 +612,12 @@ export function renderResults(results: readonly Result[]): string {
 const PAGE_CHARS = 8 * 1024;
 const WINDOW = 5;
 
-export async function read(pool: Pool, id: string, page?: number, access: { private?: boolean; life?: boolean } = {}) {
+export async function read(pool: Pool, id: string, page?: number, access: { private?: boolean; life?: boolean; reach?: Reach } = {}) {
   const match = /^(.+)#(\d+)$/.exec(id.trim());
   const itemId = match ? match[1]! : id.trim();
   const privateItems = access.private === true && access.life === true;
-  const { rows: [item] } = await pool.query(`SELECT * FROM memory.items i WHERE i.id = $1 ${privateItems ? "" : `AND ${visibleSql("i")}`}`, [itemId]);
+  const { rows: [item] } = await pool.query(`SELECT * FROM memory.items i WHERE i.id = $1 AND ${visibleSql("i", privateItems)}
+    ${access.reach ? `AND ${reachSql("i", "$2", "$3")}` : ""}`, access.reach ? [itemId, access.reach.sources, access.reach.agent] : [itemId]);
   if (!item) throw new CallerError(`Nothing in memory has id ${itemId}.`);
   const pages = [0];
   for (let start = 0; item.body.length - start > PAGE_CHARS;) {
@@ -632,7 +645,9 @@ export async function read(pool: Pool, id: string, page?: number, access: { priv
   if (item.kind === "message" && item.thread) {
     // texts: the same chat within a day; else at least the message before and after
     const day = item.source === "imessage" ? "AND at BETWEEN $4::timestamptz - interval '1 day' AND $4::timestamptz + interval '1 day'" : "";
-    const near = async (cmp: "<" | ">", dir: "DESC" | "ASC") => (await pool.query(`SELECT id, at, from_me, sender_name, sender, left(body, 300) AS text FROM memory.items i WHERE source = $1 AND thread = $2 AND id <> $3 AND at ${cmp} $4 ${day} ${privateItems ? "" : `AND ${visibleSql("i")}`} ORDER BY at ${dir} LIMIT ${WINDOW}`, [item.source, item.thread, item.id, item.at])).rows;
+    const params: unknown[] = [item.source, item.thread, item.id, item.at];
+    const filter = neighborFilter({ ...access, private: privateItems }, params);
+    const near = async (cmp: "<" | ">", dir: "DESC" | "ASC") => (await pool.query(`SELECT id, at, from_me, sender_name, sender, left(body, 300) AS text FROM memory.items m WHERE source = $1 AND thread = $2 AND id <> $3 AND at ${cmp} $4 ${day} AND ${filter} ORDER BY at ${dir} LIMIT ${WINDOW}`, params)).rows;
     const around = [...(await near("<", "DESC")).reverse(), ...(await near(">", "ASC"))];
     if (around.length > 0) result.thread = around.map(each => ({ id: each.id, date: each.at, from: each.from_me ? OWNER.name : each.sender_name ?? each.sender, text: cleanText(each.text).replace(/\s+/g, " ").trim() }));
   } else if (outline && chunks.length) {

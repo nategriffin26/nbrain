@@ -58,30 +58,27 @@ it("accepts a nearby message discussing the requested day, not an unrelated or d
   expect(matchesDate(date, new Date("2026-11-11T18:00:00Z"), "See you there")).toBe(true);
 });
 it.runIf(!!process.env.TEST_DATABASE_URL)("excludes private items, threads and private record provenance", async () => {
-  if (!new URL(process.env.TEST_DATABASE_URL!).pathname.startsWith("/nbrain_t_")) throw new Error("Use a throwaway nbrain_t_ database.");
-  const pool = new pg.Pool({ connectionString: process.env.TEST_DATABASE_URL });
+  const { pool } = await freshDatabase("private_sources");
   try {
-    await pool.query("CREATE SCHEMA memory; CREATE TABLE memory.items (id text, source text, thread text, meta jsonb); CREATE TABLE memory.private(target text PRIMARY KEY); INSERT INTO memory.items VALUES ('a','gmail','one','{}'),('b','gmail','two','{}'),('c','gmail','three','{}'),('rec:a','record',null,'{\"item\":\"a\"}'); INSERT INTO memory.private VALUES ('a'),('thread:gmail:two')");
+    await pool.query(`INSERT INTO memory.items(id,source,thread,meta,kind,at,body,hash,origin)
+      SELECT id,source,thread,meta::jsonb,'message',now(),'body','fixture','event'
+      FROM (VALUES ('a','gmail','one','{}'),('b','gmail','two','{}'),('c','gmail','three','{}'),('rec:a','record',null,'{"item":"a"}')) d(id,source,thread,meta);
+      INSERT INTO memory.private(target,by) VALUES ('a','test'),('thread:gmail:two','test')`);
     expect((await pool.query(`SELECT i.id FROM memory.items i WHERE ${visibleSql("i")} ORDER BY i.id`)).rows).toEqual([{ id: "c" }]);
-  } finally { await pool.query("DROP SCHEMA memory CASCADE"); await pool.end(); }
+  } finally { await pool.end(); }
 });
 
 async function accessFixture() {
-  if (!new URL(process.env.TEST_DATABASE_URL!).pathname.startsWith("/nbrain_t_")) throw new Error("Use a throwaway nbrain_t_ database.");
-  const pool = new pg.Pool({ connectionString: process.env.TEST_DATABASE_URL });
-  await pool.query(`CREATE SCHEMA memory;
-    CREATE TABLE memory.items (id text PRIMARY KEY, source text DEFAULT 'note', kind text DEFAULT 'note', thread text, title text DEFAULT '', thread_title text, at timestamptz DEFAULT '2026-01-02T12:00:00Z', body text DEFAULT 'fixture body', meta jsonb DEFAULT '{}', sender text, sender_name text, from_me boolean DEFAULT false, url text);
-    CREATE TABLE memory.private (target text PRIMARY KEY);
-    CREATE TABLE memory.chunks (item_id text, part int, start_at int, heading text, end_at int);
-    CREATE TABLE memory.people (id text, name text, kind text);
-    CREATE TABLE memory.item_people (item_id text, person_id text, role text);
-    CREATE TABLE memory.records (id text PRIMARY KEY, superseded_by text);
-    INSERT INTO memory.items (id) VALUES ('hidden');
-    INSERT INTO memory.chunks VALUES ('hidden',0,0,'',12);
-    INSERT INTO memory.items (id,source,thread) VALUES ('thread-item','gmail','secret');
-    INSERT INTO memory.private VALUES ('hidden'),('thread:gmail:secret');
-    INSERT INTO memory.items (id,source) VALUES ('old','record'),('latest','record'),('retracted','record');
-    INSERT INTO memory.records VALUES ('old','latest'),('latest',null),('retracted','correction:7')`);
+  const { pool } = await freshDatabase("access");
+  await pool.query(`INSERT INTO memory.items(id,source,thread,kind,at,body,hash,origin)
+    SELECT id,source,thread,'note','2026-01-02T12:00:00Z','fixture body','fixture','event'
+    FROM (VALUES ('hidden','note',null), ('thread-item','gmail','secret'), ('old','record',null),
+      ('latest','record',null), ('retracted','record',null)) d(id,source,thread);
+    INSERT INTO memory.chunks(item_id,part,start_at,end_at,heading,people,context,text,embed_hash,embedding)
+      VALUES ('hidden',0,0,12,'','','','fixture body','fixture',array_fill(1::real,ARRAY[1024])::halfvec);
+    INSERT INTO memory.private(target,by) VALUES ('hidden','test'),('thread:gmail:secret','test');
+    INSERT INTO memory.records(id,item_id,type,at,extractor,superseded_by)
+      SELECT id,id,'order',now(),'test',successor FROM (VALUES ('old','latest'),('latest',null),('retracted','correction:7')) d(id,successor)`);
   return pool;
 }
 
@@ -94,7 +91,7 @@ it.runIf(!!process.env.TEST_DATABASE_URL)("requires explicit private access and 
       await expect(readItem(pool, id, undefined, { life: true })).rejects.toThrow("Nothing in memory");
       expect(await readItem(pool, id, undefined, { private: true, life: true })).toMatchObject({ text: "fixture body" });
     }
-  } finally { await pool.query("DROP SCHEMA memory CASCADE"); await pool.end(); }
+  } finally { await pool.end(); }
 });
 
 it.runIf(!!process.env.TEST_DATABASE_URL)("omits replaced and correction-retracted records from search eligibility and changes, but not explicit fetch", async () => {
@@ -105,7 +102,7 @@ it.runIf(!!process.env.TEST_DATABASE_URL)("omits replaced and correction-retract
     expect(result.counts).toEqual({ record: 1 });
     expect(result.threads.map(thread => thread.latest.id)).toEqual(["latest"]);
     expect(await readItem(pool, "old")).toMatchObject({ id: "old", text: "fixture body" });
-  } finally { await pool.query("DROP SCHEMA memory CASCADE"); await pool.end(); }
+  } finally { await pool.end(); }
 });
 
 describe.runIf(!!process.env.TEST_DATABASE_URL)("literal search and folded history", () => {

@@ -69,6 +69,10 @@ export const MCP_TOOLS = {
       `Pass the search result's chunk as id to open its quote. For the whole document, use its id with page (zero-based). Open a full session (session:<id>) or the selected entry (session:<id>#<entry>); ${PROFILE_ON ? `a library card (card:…); ${OS} profile (profile); or now` : "or a library card (card:…)"}. Sessions render prompts and answers in full, tool calls on one line and tool results' first line, in 8 KB pages. A selected tool result expands to its indexed 2 KB. Private sessions cannot be opened.`,
     input: z.object({ id: z.string(), page: z.number().optional(), private: z.boolean().optional().describe(`Open something ${O} marked private; only when ${OWNER.they} asks about it`) }),
   },
+  citations: {
+    description: "Check source IDs or exact session:<id>#<entry> receipts in order. Include a previous revision to detect edits. Each result reports the source state and revision without quoting it. Private, inaccessible or missing sources return unavailable.",
+    input: z.object({ citations: z.array(z.object({ id: z.string(), revision: z.string().optional() })) }),
+  },
   changes: {
     description:
       `What came in since a time, newest first, grouped by thread: texts, mail, calendar changes, records, bookmarks, saves, chats with the bots and coding sessions, with a count per source. Use it to catch up ("since this morning", "anything new from Sam since Monday"). Filters: source, person.`,
@@ -145,7 +149,7 @@ export const MCP_TOOLS = {
   },
   private: {
     description:
-      `Keep an item, its thread (thread: true), or a session (session:<id>) out of results. Use it when ${O} says something is private. A private session is hidden from listing, search, fetch and SQL, with no private-read override. Other private items can be found when explicitly requested. private: false undoes the mark.`,
+      `Keep an item, its thread (thread: true), or a session (session:<id>) out of results. Use it when ${O} says something is private. A Dross receipt (session:dr:<thread>#<message>) hides the message and its runs. A private session is hidden from listing, search, fetch and SQL, with no private-read override. Other private items can be found when explicitly requested. private: false undoes the mark.`,
     input: z.object({
       id: z.string().describe("An item or session id from search, sessions or fetch"),
       thread: z.boolean().optional().describe("The whole conversation or mail thread the item is in"),

@@ -62,12 +62,7 @@ async function readEntries(reader: Reader, agent: Agent, pointers: string[], fou
     JOIN memory.sessions s ON s.id=substring(pointer FROM '^session:([^#]+)#')
     JOIN memory.session_parts p ON p.session_id=s.id AND p.entry=substring(pointer FROM '^session:[^#]+#(.+)$')
     WHERE ${sessionVisible("s")} AND ($2 OR (s.scope='work' AND p.scope='work'))
-      AND NOT EXISTS (
-        SELECT FROM memory.private v JOIN memory.items i ON i.id=v.target AND i.source='omp' AND i.thread=s.id
-        JOIN memory.session_parts first ON first.session_id=s.id AND first.entry=substring(i.ext_id FROM length(i.thread)+2)
-        WHERE first.ordinal<=p.ordinal AND NOT EXISTS (
-          SELECT FROM memory.session_parts n WHERE n.session_id=s.id AND n.kind='prompt'
-          AND n.ordinal>first.ordinal AND n.ordinal<=p.ordinal))`,
+      AND p.id NOT IN (SELECT id FROM memory.hidden_session_parts())`,
     [pointers, has(agent, "life") || has(agent, "archive")]);
   for (const row of rows) found.set(row.pointer, {
     state: "evidence", cited: { id: row.pointer, source: "session", kind: row.kind, revision: row.revision,

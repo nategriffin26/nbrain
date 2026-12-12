@@ -71,32 +71,45 @@ export function privateTarget(agent: Agent, id: string, item: { source: string; 
   return `thread:${item.source}:${item.thread}`;
 }
 
-async function markPrivate(call: Call, args: Record<string, unknown>) {
+async function targetOf(call: Call, id: string, thread: boolean): Promise<string> {
   const writer = writerOf(call);
-  if (clean(args.id).startsWith("session:")) {
-    const id = clean(args.id).split("#", 1)[0]!;
+  const personal = has(call.agent, "life") || has(call.agent, "archive");
+  const message = /^session:dr:([^#]+)#([^:]+)(?::.*)?$/.exec(id);
+  if (message) {
+    if (!personal) throw new ScopeError("No session is available at that pointer.");
+    const { rows: [row] } = await writer.query("SELECT memory.chat_thread(null,$1) AS thread", [message[2]]);
+    if (row.thread !== message[1]) throw new ScopeError("No session is available at that pointer.");
+    return thread ? `session:dr:${row.thread}` : id;
+  }
+  if (id.startsWith("session:")) {
+    id = id.split("#", 1)[0]!;
     // The writer can read only identity/scope metadata, including for an already-private session.
     const { rows: [session] } = await writer.query<{ id: string; scope: string; harness: string }>("SELECT id,scope,harness FROM memory.sessions WHERE id=$1", [id.slice(8)]);
-    if (!session || (session.scope === "life" && !has(call.agent, "life") && !has(call.agent, "archive")) ||
-      (session.scope === "work" && !has(call.agent, "work") && !has(call.agent, "life") && !has(call.agent, "archive"))) {
+    if (!session || (!personal && (session.scope === "life" || !has(call.agent, "work")))) {
       throw new ScopeError("No session is available at that pointer.");
     }
-    if (args.private === false) {
-      const { rowCount } = await writer.query("DELETE FROM memory.private WHERE target=$1", [id]);
-      return { target: id, private: false, changed: rowCount !== 0 };
-    }
-    const { rowCount } = await writer.query("INSERT INTO memory.private(target,why,by) VALUES($1,$2,$3) ON CONFLICT DO NOTHING", [id, clean(args.why) || null, call.agent.signer]);
-    return { target: id, private: true, changed: rowCount !== 0, next: "Hidden from session listing, search, fetch and SQL." };
+    return id;
   }
-  const id = clean(args.id).replace(/#\d+$/, "");
+  id = id.replace(/#\d+$/, "");
   const { rows: [item] } = await call.reader.query<{ source: string; thread: string | null; agent: string | null }>("SELECT source, thread, agent FROM memory.items WHERE id = $1", [id]);
-  const target = privateTarget(call.agent, id, item, args.thread === true);
+  if (!item && personal && id.startsWith("chat:turn:")) {
+    const { rows: [row] } = await writer.query("SELECT memory.chat_thread($1,null) AS thread", [id.slice("chat:turn:".length)]);
+    if (row.thread) return thread ? `thread:chat:${row.thread}` : id;
+  }
+  return privateTarget(call.agent, id, item, thread);
+}
+
+async function markPrivate(call: Call, args: Record<string, unknown>) {
+  const writer = writerOf(call);
+  const target = await targetOf(call, clean(args.id), args.thread === true);
   if (args.private === false) {
     const { rowCount } = await writer.query("DELETE FROM memory.private WHERE target = $1", [target]);
     return { target, private: false, changed: rowCount !== 0 };
   }
   const { rowCount } = await writer.query("INSERT INTO memory.private (target, why, by) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING", [target, clean(args.why) || null, call.agent.signer]);
-  return { target, private: true, changed: rowCount !== 0, next: "Left out of search, briefs, the profile and the library from now on; search with private: true finds it." };
+  return { target, private: true, changed: rowCount !== 0, next: target.startsWith("session:")
+    ? "Hidden from session listing, search, fetch and SQL."
+    : "Left out of search, briefs, the profile and the library from now on; search with private: true finds it." };
 }
 
 export const WRITE_TOOLS: Record<string, Tool> = {

@@ -81,6 +81,26 @@ describe.runIf(!!process.env.TEST_DATABASE_URL)("memory_writer's grants", () => 
     expect(await WRITE_TOOLS.private!.run(call, { id: "session:scope-work", private: false })).toMatchObject({ private: false, changed: true });
     expect((await reader.query("SELECT id FROM memory.sessions WHERE id='scope-work'")).rows).toEqual([{ id: "scope-work" }]);
   });
+  it("keeps a private run or message marked before indexing without granting direct access to chat tables", async () => {
+    await admin.query(`CREATE TABLE public.messages (id text, "threadId" text,"runId" text);
+      INSERT INTO public.messages VALUES ('ask','th','r'), ('response','th','r'), ('neighbor','th','ok')`);
+    const call: Call = { agent: life, reader, writer, local: true };
+    const mark = (id: string, enabled = true) => WRITE_TOOLS.private!.run(call, { id, private: enabled });
+    try {
+      await expect(writer.query("SELECT * FROM public.messages")).rejects.toThrow(/permission denied/);
+      await expect(WRITE_TOOLS.private!.run({ ...call, agent: work }, { id: "chat:turn:r" })).rejects.toThrow(ScopeError);
+      await expect(mark("session:dr:wrong#ask")).rejects.toThrow(ScopeError);
+      await expect(mark("chat:turn:missing")).rejects.toThrow(ScopeError);
+      expect(await mark("session:dr:th#ask")).toMatchObject({ target: "session:dr:th#ask", private: true });
+      expect(await mark("chat:turn:r")).toMatchObject({ target: "chat:turn:r", private: true });
+      expect(await mark("chat:turn:r", false)).toMatchObject({ private: false, changed: true });
+      const { rows } = await reader.query("SELECT message_id FROM memory.hidden_chat() WHERE message_id IS NOT NULL ORDER BY 1");
+      expect(rows).toEqual([{ message_id: "ask" }, { message_id: "response" }]);
+      expect(await mark("session:dr:th#ask", false)).toMatchObject({ private: false, changed: true });
+      expect((await reader.query("SELECT * FROM memory.hidden_chat()")).rows).toEqual([]);
+    } finally { await admin.query("DROP TABLE public.messages"); }
+  });
+
   it("bug: a work token could not read back its own notes (note is a life source); a note it keeps is its own part, out of another work token's reach", async () => {
     const kept = await WRITE_TOOLS.remember!.run({ agent: work, reader, writer, local: true }, { text: "Keeps release notes short." }) as { id: string };
     const { rows: [item] } = await admin.query<{ source: string; agent: string | null }>("SELECT source, agent FROM memory.items WHERE id = $1", [kept.id]);

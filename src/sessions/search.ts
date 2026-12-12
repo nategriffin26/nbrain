@@ -41,7 +41,7 @@ function dateBound(value: string, end: boolean): Date {
   return date;
 }
 export function sessionVisible(alias: string): string {
-  return `memory.session_visible(${alias}.id,${alias}.root_id,${alias}.ancestor_ids,${alias}.harness)`;
+  return `(${alias}.harness <> 'dross' OR ${alias}.chat_runs IS NOT NULL) AND memory.session_visible(${alias}.id,${alias}.root_id,${alias}.ancestor_ids,${alias}.harness)`;
 }
 function sessionFilters(sql: Parameters, input: SessionWindow, access: SessionAccess, alias = "s"): string[] {
   const where = [`NOT ${alias}.scratch`, sessionVisible(alias)];
@@ -52,18 +52,7 @@ function sessionFilters(sql: Parameters, input: SessionWindow, access: SessionAc
   return where;
 }
 
-// An individually private omp item covers one prompt and its response, up to the next prompt.
-// Only look up ranges for marked items. Match by entry, not by text that may have been clipped.
-const hiddenTurns = `private_turns AS MATERIALIZED (
-  SELECT first.session_id,int4range(first.ordinal,(SELECT min(n.ordinal) FROM memory.session_parts n
-    WHERE n.session_id=first.session_id AND n.kind='prompt' AND n.ordinal>first.ordinal)) AS span
-  FROM memory.private v
-  JOIN memory.items i ON i.id=v.target AND i.source='omp'
-  JOIN memory.session_parts first ON first.session_id=i.thread AND first.entry=substring(i.ext_id FROM length(i.thread)+2)
-), hidden AS MATERIALIZED (
-  SELECT p.id,p.session_id,p.entry FROM private_turns t
-  JOIN memory.session_parts p ON p.session_id=t.session_id AND p.ordinal <@ t.span
-)`;
+const hiddenTurns = `hidden AS MATERIALIZED (SELECT * FROM memory.hidden_session_parts())`;
 const visiblePart = "p.id NOT IN (SELECT id FROM hidden)";
 
 /** Complete, unranked listing. Window membership means a prompt in that window, not a session's start date. */
@@ -185,12 +174,16 @@ export async function fetchSession(pool: Pool, pointer: string, page: number | u
   if (!match) throw new CallerError("Expected session:<id>#<entry>.");
   const id = match[1]!, entry = match[2];
   const { rows: [session] } = await pool.query(`WITH ${hiddenTurns}
-    SELECT s.*, ARRAY(SELECT entry FROM hidden WHERE session_id=$1) AS hidden FROM memory.sessions s
+    SELECT s.archive_path,s.harness,s.original_path,s.title,s.project,s.started,s.ended,s.parent_id,
+      ARRAY(SELECT entry FROM hidden WHERE session_id=$1) AS hidden,
+      CASE WHEN s.harness='dross' THEN ARRAY(SELECT entry FROM memory.session_parts WHERE session_id=$1) END AS indexed
+      FROM memory.sessions s
     WHERE s.id=$1 AND ${sessionVisible("s")} ${access.life ? "" : "AND s.scope='work'"}`, [id]);
   if (!session) throw new CallerError("No session is available at that pointer.");
+  const indexed = session.indexed && new Set<string>(session.indexed);
   const transcript = await readArchivedSession(session.archive_path, session.harness, session.original_path);
   const hidden = new Set<string>(session.hidden);
-  const parts = transcript.parts.filter(part => (access.life || part.scope === "work") && !hidden.has(part.entry));
+  const parts = transcript.parts.filter(part => (access.life || part.scope === "work") && !hidden.has(part.entry) && (!indexed || indexed.has(part.entry)));
   if (entry && !parts.some(part => part.entry === entry)) throw new CallerError("No entry is available at that pointer.");
   // Redact before pagination: a secret split at a page boundary must not escape detection.
   const redacted = await redactTexts(parts.map(part => part.text));

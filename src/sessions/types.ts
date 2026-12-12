@@ -26,6 +26,8 @@ export interface SessionTranscript {
   ended: string | null;
   scope: SessionScope;
   scratch: boolean;
+  /** Message -> runs. Dross messages without text still participate in privacy. */
+  chatRuns?: Record<string, string[]>;
   parts: SessionPart[];
 }
 
