@@ -4,6 +4,7 @@ import type * as Models from "../models.js";
 import { freshDatabase } from "../testdb.js";
 import { indexEvents } from "./events.js";
 import { embedding, fakeModels, restoreFetch } from "../testai.js";
+import { messageEvent } from "../connectors/messages.js";
 import { extractRecords, messageText, parseExtracted } from "./records.js";
 
 const answers = vi.hoisted(() => new Map<string, string>());
@@ -242,5 +243,18 @@ it.runIf(!!process.env.TEST_DATABASE_URL)("a time without AM or PM still identif
     answers.set(body, '{"kind":"appt","starts_at":"2026-10-01T15:30"}');
     await extractRecords(pool, later());
     expect((await pool.query("SELECT start_at FROM memory.records")).rows).toEqual([{ start_at: new Date("2026-10-01T20:30Z") }]);
+  } finally { await pool.end(); }
+});
+
+it.runIf(!!process.env.TEST_DATABASE_URL)("bug: a reaction's timestamp made every reacted text look like an appointment worth a model read", async () => {
+  const { pool } = await freshDatabase("records_reaction");
+  try {
+    const chat = { id: 1, name: "", is_group: false, participants: ["friend"], identifier: "friend" };
+    const { body } = messageEvent(chat, { id: 1, created_at: "2026-10-01T15:00:00Z", text: "Thanks!", is_from_me: false, sender: "friend",
+      reactions: [{ type: "love", sender: "owner", is_from_me: true, created_at: "2026-10-01T15:04:05.123Z" }] })!;
+    await pool.query(`INSERT INTO memory.items (id, source, kind, at, body, hash, origin)
+      VALUES ('sms', 'imessage', 'message', '2026-10-01', $1, 'sms', 'event')`, [body]);
+    expect(await extractRecords(pool, later())).toBe(0);
+    expect((await pool.query("SELECT state FROM memory.extracted")).rows).toEqual([{ state: "skipped" }]);
   } finally { await pool.end(); }
 });

@@ -46,10 +46,11 @@ export function messageEvent(chat: Chat, message: Message): NewEvent | undefined
     at: message.created_at,
     title: chat.name || (chat.is_group ? "Group chat" : sender),
     // A reaction can change without an edit. Label it separately so search and fetch show the current sender and state.
+    // Its time stays in data: a clock time in the body would make every reacted text look like an appointment to records.
     body: [
       text,
       ...attachments.map(file => file.mime_type ? `[Attachment: ${file.mime_type}]` : "[Attachment]"),
-      ...reactions.map(r => `[Reaction by ${r.is_from_me ? OWNER.name : handleOf(r.sender)}: ${r.type}${r.emoji ? ` ${r.emoji}` : ""} at ${r.created_at}]`),
+      ...reactions.map(r => `[Reaction by ${r.is_from_me ? OWNER.name : handleOf(r.sender)}: ${r.type}${r.emoji ? ` ${r.emoji}` : ""}]`),
     ].filter(Boolean).join("\n"),
     data: {
       chat_id: chat.id, group: chat.is_group, participants, ...(message.is_from_me ? {} : { from: sender }),
