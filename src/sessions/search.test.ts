@@ -56,6 +56,19 @@ describe.runIf(!!process.env.TEST_DATABASE_URL)("session projection and retrieva
     const found = await searchSessions(pool, { query: "exact-identifier-247", exact: true }, work);
     expect(found.results[0]).toMatchObject({ id: "session:root", receipt: "session:child#tool", via: "session:child" });
   });
+  it("can return both original prompts from one session instead of a newer quotation by an agent", async () => {
+    const id = "repeated";
+    const parts = [
+      part("earlier", "blueprint revision A", { at: "2026-02-01" }),
+      part("later", "blueprint revision B", { ordinal: 1, at: "2026-02-02" }),
+      part("echo", "blueprint revision B", { ordinal: 2, at: "2026-02-03", kind: "answer", role: "assistant" }),
+      part("hidden", "blueprint revision B", { ordinal: 3, at: "2026-02-04", scope: "life" }),
+    ];
+    await storeSession(pool, { transcript: transcript(id, parts), archivePath: "repeated", sourceFingerprint: "fixture", sourceBytes: 0 });
+    const found = await searchSessions(reader, { query: "blueprint", exact: true, prompts_only: true }, work);
+    expect(found.results.map(r => r.entry)).toEqual(["later", "earlier"]);
+  });
+
   it("never returns life results to a work token", async () => {
     expect((await searchSessions(pool, { query: "orchid" }, work)).results).toEqual([]);
     expect((await searchSessions(pool, { query: "orchid" }, life)).results.map(row => row.id).sort()).toEqual(["session:chat", "session:root"]);
@@ -75,6 +88,33 @@ describe.runIf(!!process.env.TEST_DATABASE_URL)("session projection and retrieva
     expect((await pool.query("SELECT text FROM memory.session_parts WHERE session_id='secret'")).rows[0].text).toMatch(/\[REDACTED:/);
     expect((await searchSessions(pool, { query: synthetic, exact: true }, life)).results).toEqual([]);
   });
+  it("hides a private omp turn and its answer without losing the next correction in the same transcript", async () => {
+    const raw = [
+      { type: "session", id: "mixed", timestamp: "2026-03-02T00:00:00Z" },
+      { type: "message", id: "private", message: { role: "user", attribution: "user", content: "marigold estimate" } },
+      { type: "message", id: "reply", message: { role: "assistant", content: "marigold answer" } },
+      { type: "message", id: "visible", message: { role: "user", attribution: "user", content: "daffodil correction" } },
+    ].map(r => JSON.stringify(r)).join("\n");
+    const archivePath = join(archive, "mixed.jsonl.zst");
+    await writeFile(archivePath, zstdCompressSync(Buffer.from(raw)));
+    const parts = [
+      part("private", "marigold estimate", { at: "2026-03-02" }),
+      part("reply", "marigold answer", { ordinal: 1, role: "assistant", kind: "answer", at: "2026-03-02" }),
+      part("visible", "daffodil correction", { ordinal: 2, at: "2026-03-03" }),
+    ];
+    await storeSession(pool, { transcript: transcript("mixed", parts), archivePath, sourceFingerprint: "mixed", sourceBytes: Buffer.byteLength(raw) });
+    await pool.query(`INSERT INTO memory.items(id,source,kind,thread,ext_id,at,body,hash,origin)
+      VALUES ('omp:mixed:private','omp','message','mixed','mixed:private','2026-03-02','marigold estimate','test','event');
+      INSERT INTO memory.private(target,by) VALUES ('omp:mixed:private','test')`);
+    expect((await searchSessions(reader, { query: "marigold", prompts_only: true, exact: true }, work)).results).toEqual([]);
+    expect((await searchSessions(reader, { query: "marigold" }, life)).results).toEqual([]);
+    expect((await listSessions(reader, { from: "2026-03-02T00:00Z" }, work)).sessions).toMatchObject([{ first_prompt_line: "daffodil correction", prompt_count: 1 }]);
+    await expect(fetchSession(reader, "session:mixed#reply", undefined, work)).rejects.toThrow("No entry");
+    const page = await fetchSession(reader, "session:mixed#visible", undefined, work);
+    expect(page.text).toContain("daffodil correction");
+    expect(page.text).not.toContain("marigold");
+  });
+
   it.each(["session:child", "thread:omp:root"])("hides private ancestors marked %s from list, search, fetch and reader SQL", async target => {
     await pool.query("INSERT INTO memory.private(target,by) VALUES($1,'test')", [target]);
     try {

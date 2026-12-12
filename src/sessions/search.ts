@@ -12,7 +12,7 @@ export interface SessionWindow {
   from?: string; to?: string; project?: string; directory?: string; harness?: SessionHarness; include_subagents?: boolean;
 }
 export interface SessionSearchInput extends SessionWindow {
-  query: string; limit?: number; exact?: boolean;
+  query: string; limit?: number; exact?: boolean; prompts_only?: boolean;
   /** Evaluation excludes the asking session and sessions begun after the question. */
   startedBefore?: string; exclude?: string;
 }
@@ -52,21 +52,35 @@ function sessionFilters(sql: Parameters, input: SessionWindow, access: SessionAc
   return where;
 }
 
+// An individually private omp item covers one prompt and its response, up to the next prompt.
+// Only look up ranges for marked items. Match by entry, not by text that may have been clipped.
+const hiddenTurns = `private_turns AS MATERIALIZED (
+  SELECT first.session_id,int4range(first.ordinal,(SELECT min(n.ordinal) FROM memory.session_parts n
+    WHERE n.session_id=first.session_id AND n.kind='prompt' AND n.ordinal>first.ordinal)) AS span
+  FROM memory.private v
+  JOIN memory.items i ON i.id=v.target AND i.source='omp'
+  JOIN memory.session_parts first ON first.session_id=i.thread AND first.entry=substring(i.ext_id FROM length(i.thread)+2)
+), hidden AS MATERIALIZED (
+  SELECT p.id,p.session_id,p.entry FROM private_turns t
+  JOIN memory.session_parts p ON p.session_id=t.session_id AND p.ordinal <@ t.span
+)`;
+const visiblePart = "p.id NOT IN (SELECT id FROM hidden)";
+
 /** Complete, unranked listing. Window membership means a prompt in that window, not a session's start date. */
 export async function listSessions(pool: Pool, input: SessionWindow, access: SessionAccess) {
   const sql = new Parameters();
   const where = sessionFilters(sql, input, access);
   if (!input.include_subagents) where.push("s.parent_id IS NULL");
-  const prompts = ["p.session_id=s.id", ...(access.life ? [] : ["p.scope='work'"])];
+  const prompts = ["p.session_id=s.id", visiblePart, ...(access.life ? [] : ["p.scope='work'"])];
   if (!input.include_subagents) prompts.push("p.kind='prompt'");
   if (input.from) prompts.push(`p.at>=${sql.add(dateBound(input.from, false))}`);
   if (input.to) prompts.push(`p.at<${sql.add(dateBound(input.to, true))}`);
   if (input.from || input.to) where.push(`EXISTS (SELECT 1 FROM memory.session_parts p WHERE ${prompts.join(" AND ")})`);
-  const { rows } = await pool.query(`SELECT 'session:' || s.id AS id,s.harness,s.project,s.title,s.cwd AS directory,
-    s.parent_id,s.started,s.ended,s.prompt_count,s.part_count,pr.first_prompt,pr.last_prompt,pr.first_prompt_line
+  const { rows } = await pool.query(`WITH ${hiddenTurns} SELECT 'session:' || s.id AS id,s.harness,s.project,s.title,s.cwd AS directory,
+    s.parent_id,s.started,s.ended,pr.prompt_count,s.part_count,pr.first_prompt,pr.last_prompt,pr.first_prompt_line
     FROM memory.sessions s LEFT JOIN LATERAL (
-      SELECT min(p.at) AS first_prompt,max(p.at) AS last_prompt,(array_agg(left(split_part(p.text,E'\\n',1),200) ORDER BY p.ordinal))[1] AS first_prompt_line
-      FROM memory.session_parts p WHERE p.session_id=s.id AND p.kind='prompt' ${access.life ? "" : "AND p.scope='work'"}
+      SELECT count(*)::int AS prompt_count,min(p.at) AS first_prompt,max(p.at) AS last_prompt,(array_agg(left(split_part(p.text,E'\\n',1),200) ORDER BY p.ordinal))[1] AS first_prompt_line
+      FROM memory.session_parts p WHERE p.session_id=s.id AND p.kind='prompt' AND ${visiblePart} ${access.life ? "" : "AND p.scope='work'"}
     ) pr ON true
     WHERE ${where.join(" AND ")} ORDER BY s.started NULLS LAST,s.id`, sql.values);
   return { sessions: rows, count: rows.length, complete: true };
@@ -80,13 +94,14 @@ export async function searchSessions(pool: Pool, input: SessionSearchInput, acce
   const sql = new Parameters();
   const q = sql.add(input.exact ? input.query : terms.join(" "));
   const where = [...sessionFilters(sql, input, access, "r"), sessionVisible("s")];
-  const partWhere: string[] = [];
+  const partWhere = [visiblePart];
+  if (input.prompts_only) partWhere.push("p.id IN (SELECT id FROM memory.session_parts WHERE kind='prompt')");
   if (!access.life) { partWhere.push("p.scope='work'"); where.push("s.scope='work'"); }
   if (input.from) partWhere.push(`p.at>=${sql.add(dateBound(input.from, false))}`);
   if (input.to) partWhere.push(`p.at<${sql.add(dateBound(input.to, true))}`);
   if (input.startedBefore) where.push(`r.started<${sql.add(input.startedBefore)}`);
   if (input.exclude) where.push(`r.id<>${sql.add(input.exclude.replace(/^session:/, ""))}`);
-  const partFilter = partWhere.length ? `AND ${partWhere.join(" AND ")}` : "";
+  const partFilter = `AND ${partWhere.join(" AND ")}`;
   const ranked = input.exact
     // A reader's row security keeps ILIKE off the trigram index; session_parts_containing matches through it.
     ? `SELECT t.id,t.session_id,t.entry,t.at,t.kind,t.text,0::real AS score FROM (
@@ -98,7 +113,7 @@ export async function searchSessions(pool: Pool, input: SessionSearchInput, acce
        WHERE p.text ||| ${q}::text ${partFilter} AND p.session_id = ANY(ARRAY(SELECT id FROM eligible))
        ORDER BY score DESC,p.id LIMIT 2000`;
   const { rows } = await pool.query<{ root_id: string; session_id: string; entry: string; at: Date | null; kind: string; text: string; score: number; harness: string; project: string | null; title: string | null }>(
-    `WITH eligible AS MATERIALIZED (
+    `WITH ${hiddenTurns}, eligible AS MATERIALIZED (
        SELECT s.id,s.root_id,r.harness,r.project,r.title FROM memory.sessions s JOIN memory.sessions r ON r.id=s.root_id WHERE ${where.join(" AND ")}
      ), ranked AS MATERIALIZED (${ranked})
      SELECT e.root_id,p.session_id,p.entry,p.at,p.kind,p.text,p.score,e.harness,e.project,e.title
@@ -119,8 +134,10 @@ export async function searchSessions(pool: Pool, input: SessionSearchInput, acce
   const limit = Math.max(1, Math.min(30, Math.trunc(input.limit ?? 10)));
   const results = [];
   for (const row of rows) {
-    if (seen.has(row.root_id)) continue;
-    seen.add(row.root_id);
+    if (!input.prompts_only) {
+      if (seen.has(row.root_id)) continue;
+      seen.add(row.root_id);
+    }
     results.push({ id: `session:${row.root_id}`, receipt: `session:${row.session_id}#${row.entry}`,
       via: row.session_id === row.root_id ? null : `session:${row.session_id}`, entry: row.entry,
       at: row.at, kind: row.kind, harness: row.harness, project: row.project, title: row.title,
@@ -160,10 +177,13 @@ export async function fetchSession(pool: Pool, pointer: string, page: number | u
   const match = /^session:([^#]+)(?:#(.+))?$/.exec(pointer);
   if (!match) throw new CallerError("Expected session:<id>#<entry>.");
   const id = match[1]!, entry = match[2];
-  const { rows: [session] } = await pool.query(`SELECT s.* FROM memory.sessions s WHERE s.id=$1 AND ${sessionVisible("s")} ${access.life ? "" : "AND s.scope='work'"}`, [id]);
+  const { rows: [session] } = await pool.query(`WITH ${hiddenTurns}
+    SELECT s.*, ARRAY(SELECT entry FROM hidden WHERE session_id=$1) AS hidden FROM memory.sessions s
+    WHERE s.id=$1 AND ${sessionVisible("s")} ${access.life ? "" : "AND s.scope='work'"}`, [id]);
   if (!session) throw new CallerError("No session is available at that pointer.");
   const transcript = await readArchivedSession(session.archive_path, session.harness, session.original_path);
-  const parts = transcript.parts.filter(part => access.life || part.scope === "work");
+  const hidden = new Set<string>(session.hidden);
+  const parts = transcript.parts.filter(part => (access.life || part.scope === "work") && !hidden.has(part.entry));
   if (entry && !parts.some(part => part.entry === entry)) throw new CallerError("No entry is available at that pointer.");
   // Redact before pagination: a secret split at a page boundary must not escape detection.
   const redacted = await redactTexts(parts.map(part => part.text));

@@ -57,6 +57,7 @@ export const MCP_TOOLS = {
       harness: z.enum(["omp", "claude", "codex", "opencode", "dross"]).optional(),
       limit: z.number().int().min(1).max(30).optional(),
       exact: z.boolean().optional().describe("Case-insensitive literal substring instead of BM25"),
+      prompts_only: z.boolean().optional().describe("Find the owner's original requests, including multiple turns in one thread. Excludes worker briefs, replies and tool output."),
     }),
   },
   fetch: {
