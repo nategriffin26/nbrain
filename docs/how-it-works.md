@@ -13,6 +13,8 @@ Connectors run only when named in `CONNECTORS`. Each keeps its position in `brai
 | `gmail` | New mail through the `gmail` app in [Executor](https://executor.sh), skipping drafts and spam | 1 min |
 | `imessage` | Messages through Executor's `apple-messages` app; once an hour the last 48 hours again, so later reactions and edits land | 1 min |
 | `calendar` | Executor's `apple-calendar` app, a week back to 30 days ahead, read whole; a missing upcoming event is marked deleted | 5 min |
+| `notes` | Apple Notes through Executor's `apple-notes` app: each note's text, folder, attachments' names and when it was made and last edited; an edited note replaces its copy and a deleted one leaves the record. Keys, tokens and `password: …` values are redacted as in session transcripts, so the note stays findable; a note still holding a password or code after that is marked `private` | 5 min |
+| `monarch` | Bank and card transactions through Executor's `monarch` app: date, merchant, amount, account, category and whether it is pending. Each read covers the last 30 days again, so a charge that posts, is renamed or recategorised is rewritten and a dropped hold leaves the record; the first read takes the whole history | 1 hour |
 | `x` | New bookmarks through `xurl`, stopping at the first one already known; the first run only records where the bookmarks are | 06:45 and 17:45 |
 | `omp` | Typed turns and worker launches in top-level omp sessions, each with the answer that closed it. Launches appear as `Worker brief`, without the launcher's appended notes and reporting instructions. | 5 min |
 | `sessions` | Full transcripts and nested subagents from omp, Claude Code, Codex, opencode and Dross threads | 5 min |
@@ -60,7 +62,7 @@ What comes back is built to be read honestly:
 - **Conversations.** A text, or a bot chat turn imported in pieces, is shown with the messages around it in its thread, and nearby conversations in one thread show as one.
 - **Dates.** `from` and `to` filter (a bare date is a whole local day, `to` included). Dates written in the query rank, but never filter.
 - **People.** In `search` and `changes`, the owner's name or self ID selects messages they sent, even if the address book has no sender entry. Other names match contact records. Use a contact ID to distinguish people who share a name. A half-remembered name finds the closest contacts, marked `close`.
-- **Sources.** Use `saved` for imported notes and `note` for notes agents wrote. An unknown source returns a correction instead of an empty search.
+- **Sources.** Use `notes` for Apple Notes, `monarch` for bank and card transactions, `saved` for imported notes and `note` for notes agents wrote. An unknown source returns a correction instead of an empty search.
 - **Private.** Items and threads marked with `private` are left out of search, and `fetch` refuses them, unless a life-scope caller passes `private: true`. Verification codes are left out unless the query asks for a code.
 
 Pass a result's `chunk` to `fetch` to open its quote, including the end of a passage that crosses a page break. To read a document in order, pass its `id` and a zero-based page number. The first page includes the outline.

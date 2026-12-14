@@ -3,7 +3,7 @@
 import type { Pool } from "pg";
 import { redactValue } from "../sessions/redact.js";
 /** What the connectors and captures write. */
-export type EventKind = "mail.received" | "mail.sent" | "text.received" | "text.sent" | "calendar.changed" | "x.bookmark" | "capture" | "chat.turn" | "work.turn" | "source.silent";
+export type EventKind = "mail.received" | "mail.sent" | "text.received" | "text.sent" | "calendar.changed" | "x.bookmark" | "bank.transaction" | "apple.note" | "capture" | "chat.turn" | "work.turn" | "source.silent";
 export type EventRoute = "memory" | "knowledge" | "ledger" | "brief" | "drop";
 
 export interface NewEvent {
@@ -44,6 +44,28 @@ export async function insertEvent(pool: Pool, event: NewEvent, onSeen: OnSeen = 
     values,
   );
   return rows.length === 0 ? "same" : rows[0]!.inserted ? "inserted" : "changed";
+}
+
+/** Things the source no longer has: their events and the items indexed from them (an item a slow index wrote after its
+ *  event left included). Only for sources whose items keep the event's source and external id. */
+export async function removeEvents(pool: Pool, source: string, externalIds: readonly string[]): Promise<void> {
+  if (externalIds.length === 0) return;
+  await pool.query(
+    `WITH events AS (DELETE FROM brain.events WHERE source = $1 AND external_id = ANY($2))
+     DELETE FROM memory.items WHERE source = $1 AND ext_id = ANY($2)`,
+    [source, externalIds],
+  );
+}
+
+/** The external ids a source holds as events or items, with the stored event's data: what a snapshot read compares with. */
+export async function storedIds(pool: Pool, source: string, since?: string): Promise<Map<string, Record<string, unknown>>> {
+  const { rows } = await pool.query<{ id: string; data: Record<string, unknown> | null }>(
+    `SELECT coalesce(e.external_id, i.ext_id) AS id, e.data
+     FROM (SELECT external_id, data FROM brain.events WHERE source = $1 AND ($2::timestamptz IS NULL OR at >= $2)) e
+     FULL JOIN (SELECT ext_id FROM memory.items WHERE source = $1 AND ($2::timestamptz IS NULL OR at >= $2)) i ON i.ext_id = e.external_id`,
+    [source, since ?? null],
+  );
+  return new Map(rows.map(row => [row.id, row.data ?? {}]));
 }
 
 export async function readCursor(pool: Pool, source: string): Promise<string | null> {
