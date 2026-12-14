@@ -15,7 +15,7 @@ Connectors run only when named in `CONNECTORS`. Each keeps its position in `brai
 | `calendar` | Executor's `apple-calendar` app, a week back to 30 days ahead, read whole; a missing upcoming event is marked deleted | 5 min |
 | `x` | New bookmarks through `xurl`, stopping at the first one already known; the first run only records where the bookmarks are | 06:45 and 17:45 |
 | `omp` | Typed turns and worker launches in top-level omp sessions, each with the answer that closed it. Launches appear as `Worker brief`, without the launcher's appended notes and reporting instructions. | 5 min |
-| `sessions` | Full transcripts and nested subagents from omp, Claude Code, Codex, opencode and Dross threads | 5 min |
+| `sessions` | Full transcripts and nested subagents from omp, Claude Code, Codex, opencode and Dross threads, with each Dross run's tool calls from `DROSS_OPTMEM` | 5 min |
 
 Each X bookmark is hydrated from free sources: the post, its thread and parents, quotes, the article, replies, linked pages (through the rendering page reader, `PAGE_READER`) and a model's description of each image.
 
@@ -73,6 +73,8 @@ Pass a result's `chunk` to `fetch` to open its quote, including the end of a pas
 
 The `sessions` connector retains raw JSONL bytes in `$BRAIN_HOME/sessions/<harness>/<month>/<id>.<digest>.jsonl.zst`. SQLite sessions and Dross threads are exported as JSONL rows. Each changed version is written once; the catalog moves to it only after redaction and projection commit. A missing source does not remove its archive. After 24 hours idle, an older version may be pruned only when its freshly verified bytes exactly prefix the latest verified version; divergent history remains.
 
+A Dross thread's messages show each tool call only as the line the chat displayed ("Used brain search"). With `DROSS_OPTMEM` set, the full calls come from Dross's optmem log, `<dir>/<thread>/admissions.jsonl`: every run's input, tool calls with their arguments, tool results and text, including runs that never replied. Each UTC day of a thread's log is its own session, `dr:<thread>@<day>`, a child of `dr:<thread>`. The log only grows, so a day's versions are prefixes of each other and are pruned once the day has been idle 24 hours. Entries start with the run id (`<run>:<attempt>:<step>:tool:<call>`); lines that repeat the thread's own messages are left out.
+
 `memory.sessions` is the catalog. `memory.session_parts` stores one redacted message part per row: full prompts, answers and tool calls, with tool results clipped to 2 KB after redaction. Thinking and binary payloads are omitted from the projection. Betterleaks v1.10.0 and fixed credential rules produce `[REDACTED:<type>:<digest>]` markers. Raw archives remain local; fetch also redacts before returning text. There are no transcript embeddings or hosted judge calls.
 
 | Operation | Behavior |
@@ -85,7 +87,7 @@ Only direct user messages in Dross count as prompts. Webhooks and messages in te
 
 Coding sessions are work scope; Dross threads and life-tool results require life scope. Nested Executor calls and persistent evaluation cells retain life provenance. A session private mark hides it and its descendants from session listing, search, fetch and SQL, without a private-read override. The existing brief, profile and curator continue to use owner turns, not the full transcript index. Session hits carry no answer-strength verdict: fetch receipts before citing them.
 
-Use `private` with `session:dr:<thread>#<message>` to hide that Dross message and its runs, including replies, tool calls, cards and retries. Other turns in the thread stay visible. Use `session:dr:<thread>` for the whole conversation. Both forms hide the corresponding chat copies even in SQL and with `private: true`. To undo a mark, pass the same ID and `private: false`.
+Use `private` with `session:dr:<thread>#<message>` to hide that Dross message and its runs, including replies, tool calls, cards and retries. A tool-call receipt, `session:dr:<thread>@<day>#<run>:…`, hides its run the same way. Other turns in the thread stay visible. Use `session:dr:<thread>` for the whole conversation, its tool calls included. Both forms hide the corresponding chat copies even in SQL and with `private: true`. To undo a mark, pass the same ID and `private: false`.
 
 ### Records
 

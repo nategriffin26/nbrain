@@ -91,6 +91,13 @@ describe.runIf(!!process.env.TEST_DATABASE_URL)("memory_writer's grants", () => 
       await expect(WRITE_TOOLS.private!.run({ ...call, agent: work }, { id: "chat:turn:r" })).rejects.toThrow(ScopeError);
       await expect(mark("session:dr:wrong#ask")).rejects.toThrow(ScopeError);
       await expect(mark("chat:turn:missing")).rejects.toThrow(ScopeError);
+      const receipt = "session:dr:th@2026-12-01#r:a:1:tool:t1";
+      await expect(mark("session:dr:wrong@2026-12-01#r:a:1:tool:t1")).rejects.toThrow(ScopeError);
+      await expect(mark("session:dr:th@2026-12-01#missing:a:1")).rejects.toThrow(ScopeError);
+      expect(await mark(receipt)).toMatchObject({ target: receipt, private: true });
+      expect((await reader.query("SELECT message_id,run_id FROM memory.hidden_chat() WHERE thread_id IS NULL ORDER BY 1,2")).rows)
+        .toEqual([{ message_id: "ask", run_id: null }, { message_id: "response", run_id: null }, { message_id: null, run_id: "r" }]);
+      expect(await mark(receipt, false)).toMatchObject({ private: false, changed: true });
       expect(await mark("session:dr:th#ask")).toMatchObject({ target: "session:dr:th#ask", private: true });
       expect(await mark("chat:turn:r")).toMatchObject({ target: "chat:turn:r", private: true });
       expect(await mark("chat:turn:r", false)).toMatchObject({ private: false, changed: true });

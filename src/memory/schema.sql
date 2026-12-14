@@ -375,6 +375,8 @@ begin
 	select array_agg(distinct k) into seeds from (
 		select case
 			when target like 'thread:chat:%' then 't:' || substr(target,13)
+			-- A tool-trace receipt, session:dr:<thread>@<day>#<run>:…, names its run.
+			when target ~ '^session:dr:[^#@]+@[^#]+#' then 'r:' || split_part(split_part(target,'#',2),':',1)
 			when target like 'session:dr:%#%' then 'm:' || split_part(split_part(target,'#',2),':',1)
 			when target like 'session:dr:%' then 't:' || substr(target,12)
 			when target like 'chat:turn:%' then 'r:' || substr(target,11)
@@ -490,8 +492,9 @@ language sql stable security definer set search_path = pg_catalog, pg_temp as $$
 	select p.id,p.session_id,p.entry from spans t
 	join memory.session_parts p on p.session_id=t.session_id and p.ordinal <@ t.span
 	union all
+	-- A thread's entries start with their message id, a tool trace's with its run id.
 	select p.id,p.session_id,p.entry from memory.hidden_chat() h
-	join memory.session_parts p on split_part(p.entry,':',1)=h.message_id and p.session_id like 'dr:%'
+	join memory.session_parts p on split_part(p.entry,':',1)=coalesce(h.message_id,h.run_id) and p.session_id like 'dr:%'
 $$;
 revoke execute on function memory.hidden_session_parts() from public;
 

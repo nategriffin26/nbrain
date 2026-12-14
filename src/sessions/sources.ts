@@ -22,6 +22,8 @@ export interface SessionSourceOptions {
   opencodePath?: string;
   opencodeStorageRoot?: string;
   drossPool?: Pool;
+  /** Dross's optmem root: <root>/<thread>/admissions.jsonl, every run's input, tool calls, results and text. */
+  drossOptmemRoot?: string;
   onError?: (error: SessionSourceError) => void;
 }
 
@@ -273,6 +275,35 @@ export function parseSession(raw: Buffer, harness: SessionHarness, originalPath:
       break;
     }
     case "dross": {
+      const trace = row(rows.find(r => r.type === "trace")?.row);
+      if (string(trace.thread) && string(trace.day)) {
+        // One UTC day of a thread's admissions. Entries start with the run id, so a hidden run hides them.
+        result.id = `dr:${trace.thread}@${trace.day}`;
+        result.parentId = `dr:${trace.thread}`;
+        result.project = string(trace.botId);
+        result.chatRuns = Object.create(null);
+        for (const r of rows) {
+          const a = row(r.row), key = String(a.key ?? "");
+          // db: admissions repeat the thread's own messages, which the thread session already holds.
+          if (r.type !== "admission" || !key.startsWith("run:") || typeof a.text !== "string") continue;
+          const entry = key.slice("run:".length), at = a.date, body = a.text, id = key.slice(key.lastIndexOf(":") + 1);
+          time(at);
+          if (a.kind === "user") add(entry, at, "user", "brief", body);
+          else if (a.kind === "agent") add(entry, at, "assistant", "answer", body);
+          else if (a.kind === "tool") {
+            const space = body.indexOf(" "), name = space < 0 ? body : body.slice(0, space), input = space < 0 ? "" : body.slice(space + 1);
+            let parsed: unknown = input;
+            try { parsed = JSON.parse(input); } catch { /* Arguments that are not JSON stay as written. */ }
+            call(entry, at, id, name, parsed);
+          } else if (a.kind === "echo") {
+            // An MCP result carries its text in content blocks; structuredContent repeats it.
+            let value: unknown = body;
+            try { const content = row(JSON.parse(body)).content; if (Array.isArray(content)) value = content; } catch { /* Plain text. */ }
+            output(entry, at, id, null, value);
+          }
+        }
+        break;
+      }
       const header = row(rows.find(r => r.type === "thread")?.row);
       if (!string(header.id)) return null;
       result.id = `dr:${header.id}`;
@@ -348,6 +379,38 @@ function exportRows(type: string, rows: Row[]): string {
   return rows.map(r => JSON.stringify({ type, row: r }) + "\n").join("");
 }
 
+/**
+ * A thread's optmem admissions, one source per UTC day. The file only grows, so each day's export grows by appending
+ * and its superseded versions are prefixes the archive can prune once the day is idle. Lines stay byte for byte.
+ */
+async function* traceSources(root: string, thread: string, botId: string | null): AsyncGenerator<SessionSource> {
+  const path = join(root, thread, "admissions.jsonl");
+  let raw: Buffer;
+  try { raw = await readFile(path); } catch (error) { if (missing(error)) return; throw error; }
+  const days = new Map<string, Buffer[]>();
+  let day: string | null = null;
+  // An active writer can leave an incomplete final line. It joins a later version once complete.
+  for (let start = 0, end = raw.indexOf(10); end >= 0; start = end + 1, end = raw.indexOf(10, start)) {
+    const line = raw.subarray(start, end);
+    if (!line.length) continue;
+    // A line that does not parse is retained with the day before it.
+    try { day = iso(row(JSON.parse(line.toString("utf8"))).date)?.slice(0, 10) ?? day; } catch { /* Retained, never projected. */ }
+    if (!day) continue;
+    const lines = days.get(day);
+    if (lines) lines.push(line);
+    else days.set(day, [line]);
+  }
+  const open = Buffer.from('{"type":"admission","row":'), close = Buffer.from("}\n");
+  for (const [day, lines] of days) {
+    const exported = Buffer.concat([Buffer.from(exportRows("trace", [{ thread, botId, day }])), ...lines.flatMap(line => [open, line, close])]);
+    const sourceFingerprint = `optmem:${createHash("sha256").update(exported).digest("hex")}`;
+    yield {
+      harness: "dross", originalPath: `${path}#${day}`, sessionId: `dr:${thread}@${day}`, parentId: `dr:${thread}`, sourceFingerprint, scratch: false,
+      async read() { return { raw: exported, sourceFingerprint }; },
+    };
+  }
+}
+
 async function fileSessionHeader(path: string, harness: "omp" | "claude" | "codex"): Promise<{ id: string; parentPath?: string } | null> {
   if (harness === "claude") return { id: `cc:${basename(path, ".jsonl")}` };
   const stream = createReadStream(path, { encoding: "utf8" });
@@ -379,7 +442,7 @@ export async function* discoverSessionSources(options: SessionSourceOptions): As
     { harness: "claude", originalPath: options.claudeRoot, options: { claudeRoot: options.claudeRoot } },
     { harness: "codex", originalPath: options.codexRoot, options: { codexRoot: options.codexRoot } },
     { harness: "opencode", originalPath: options.opencodePath ?? options.opencodeStorageRoot, options: { opencodePath: options.opencodePath, opencodeStorageRoot: options.opencodeStorageRoot } },
-    { harness: "dross", originalPath: options.drossPool ? "rakazo:threads" : undefined, options: { drossPool: options.drossPool } },
+    { harness: "dross", originalPath: options.drossPool ? "rakazo:threads" : undefined, options: { drossPool: options.drossPool, drossOptmemRoot: options.drossOptmemRoot } },
   ];
   for (const source of harnesses) {
     if (!source.originalPath) continue;
@@ -515,23 +578,19 @@ async function* discoverHarnessSources(options: SessionSourceOptions): AsyncGene
     const pool = options.drossPool;
     const detected = await pool.query<{ present: boolean }>("SELECT to_regclass('public.messages') IS NOT NULL AND to_regclass('public.threads') IS NOT NULL AS present");
     if (!detected.rows[0]?.present) return;
-    const ids = await pool.query<{ id: string; bot: string | null }>(`SELECT t.id, b.name AS bot FROM public.threads t LEFT JOIN public.bots b ON b.id = t."botId" ORDER BY t.id`);
+    const ids = await pool.query<{ id: string; botId: string | null; bot: string | null }>(`SELECT t.id, t."botId", b.name AS bot FROM public.threads t LEFT JOIN public.bots b ON b.id = t."botId" ORDER BY t.id`);
     // Hash on the server: unchanged histories never cross the connection.
     const revisionSql = `SELECT md5(row_to_json(t)::text || coalesce((SELECT string_agg(md5(row_to_json(m)::text), '' ORDER BY m.seq, m.id)
       FROM public.messages m WHERE m."threadId" = t.id), '')) AS fingerprint FROM public.threads t WHERE t.id = $1`;
-    for (const { id, bot } of ids.rows) {
+    for (const { id, botId, bot } of ids.rows) {
       if (botSkipped(bot)) continue;
       // Dross reserves ZZ for test bots. Keep their transcripts, but never count them as the owner.
       const test = bot?.startsWith("ZZ") ?? false;
       const prefix = test ? "postgres:test:" : "postgres:chat:";
       let revision;
       try { revision = await pool.query<{ fingerprint: string }>(revisionSql, [id]); }
-      catch {
-        options.onError?.({ harness: "dross", originalPath: `rakazo:threads/${id}`, name: "SourceDiscoveryError" });
-        continue;
-      }
-      if (!revision.rows[0]) continue;
-      yield {
+      catch { options.onError?.({ harness: "dross", originalPath: `rakazo:threads/${id}`, name: "SourceDiscoveryError" }); }
+      if (revision?.rows[0]) yield {
         harness: "dross", originalPath: `rakazo:threads/${id}`, sourceFingerprint: prefix + revision.rows[0].fingerprint, scratch: false,
         async read() {
           const client = await pool.connect();
@@ -547,6 +606,9 @@ async function* discoverHarnessSources(options: SessionSourceOptions): AsyncGene
           } catch (error) { await client.query("ROLLBACK"); throw error; } finally { client.release(); }
         },
       };
+      if (!options.drossOptmemRoot) continue;
+      try { yield* traceSources(options.drossOptmemRoot, id, botId); }
+      catch { options.onError?.({ harness: "dross", originalPath: join(options.drossOptmemRoot, id, "admissions.jsonl"), name: "SourceReadError" }); }
     }
   }
 }

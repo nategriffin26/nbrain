@@ -18,6 +18,8 @@ export const SESSION_ARCHIVE = {
   codexRoot: process.env.CODEX_SESSIONS ?? `${homedir()}/.codex/sessions`,
   opencodePath: process.env.OPENCODE_DATABASE ?? `${homedir()}/.local/share/opencode/opencode.db`,
   opencodeStorageRoot: process.env.OPENCODE_STORAGE ?? `${homedir()}/.local/share/opencode/storage`,
+  /** Dross's optmem directory (<dir>/<thread>/admissions.jsonl): each run's tool calls and results. Unset, none. */
+  drossOptmemRoot: process.env.DROSS_OPTMEM ?? "",
 };
 export const BETTERLEAKS_BIN = process.env.BETTERLEAKS_BIN ?? "betterleaks";
 

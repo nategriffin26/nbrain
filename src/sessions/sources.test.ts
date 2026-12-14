@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -375,5 +375,69 @@ describe("SKIP_BOTS in the Rakazo thread source", () => {
     try {
       expect(await discovered(rakazo([]))).toEqual(["rakazo:threads/t-dross", "rakazo:threads/t-group"]);
     } finally { vi.unstubAllEnvs(); vi.resetModules(); }
+  });
+});
+
+describe("Dross tool traces", () => {
+  const rakazo = {
+    async query(sql: string) {
+      if (sql.includes("to_regclass")) return { rows: [{ present: true }] };
+      if (sql.includes("FROM public.threads t LEFT JOIN public.bots")) return { rows: [{ id: "th", botId: "bot-one", bot: "Assistant" }] };
+      return { rows: [{ fingerprint: "f" }] };
+    },
+  };
+  const line = (key: string, kind: string, text: string, date = "2026-10-01T23:59:00.000Z") => JSON.stringify({ key, before: 1, kind, text, date }) + "\n";
+  const mcp = JSON.stringify({ content: [{ type: "text", text: '{"results":[{"id":"gmail:1"}]}' }, { type: "image", data: "AAAA", mimeType: "image/png" }], structuredContent: { results: [{ id: "gmail:1" }] } });
+  async function traces(root: string) {
+    const found = [];
+    for await (const source of discoverSessionSources({ drossPool: rakazo as never, drossOptmemRoot: root })) {
+      if (source.originalPath.includes("#")) found.push({ source, ...(await source.read()) });
+    }
+    return found;
+  }
+
+  it("bug: a Dross run kept only 'Used brain search'; its calls keep their arguments and results, keyed by run, a session per UTC day", async () => {
+    const root = await mkdtemp(join(tmpdir(), "optmem-"));
+    await mkdir(join(root, "th"));
+    await writeFile(join(root, "th", "admissions.jsonl"), [
+      line("db:m1", "user", "Owner request already in the thread"),
+      line("run:r1:a1:1:input", "user", "Run routine check"),
+      line("run:r1:a1:2:tool:tu1", "tool", 'brain_search {"query":"lease renewal","limit":10}'),
+      line("run:r1:a1:3:tu1", "echo", mcp),
+      line("run:r1:a1:4:tool:tu2", "tool", "shell not json"),
+      line("run:r1:a1:5:tu2", "echo", '{"stdout":"ok","code":0}'),
+      line("run:r1:a1:6:text:0", "agent", "NO_RESPONSE"),
+      line("run:r2:3:tool:tu3", "tool", 'brain_fetch {"id":"gmail:1"}', "2026-10-02T00:01:00.000Z"),
+    ].join(""));
+    const found = await traces(root);
+    expect(found.map(f => [f.source.sessionId, f.source.parentId])).toEqual([["dr:th@2026-10-01", "dr:th"], ["dr:th@2026-10-02", "dr:th"]]);
+    const day = parseSession(found[0]!.raw, "dross", found[0]!.source.originalPath)!;
+    expect([day.id, day.parentId, day.project, day.scope, day.started]).toEqual(["dr:th@2026-10-01", "dr:th", "bot-one", "life", "2026-10-01T23:59:00.000Z"]);
+    expect(day.chatRuns).toEqual({});
+    expect(day.parts.map(p => [p.entry, p.kind, p.tool, p.text])).toEqual([
+      ["r1:a1:1:input", "brief", null, "Run routine check"],
+      ["r1:a1:2:tool:tu1", "tool_call", "brain_search", 'brain_search {"query":"lease renewal","limit":10}'],
+      ["r1:a1:3:tu1", "tool_result", "brain_search", '{"results":[{"id":"gmail:1"}]}'],
+      ["r1:a1:4:tool:tu2", "tool_call", "shell", "shell not json"],
+      ["r1:a1:5:tu2", "tool_result", "shell", '{"stdout":"ok","code":0}'],
+      ["r1:a1:6:text:0", "answer", null, "NO_RESPONSE"],
+    ]);
+    expect(parseSession(found[1]!.raw, "dross", found[1]!.source.originalPath)!.parts.map(p => p.text)).toEqual(['brain_fetch {"id":"gmail:1"}']);
+  });
+
+  it("grows a day's export by appending, so each version prefixes the next, and waits for an incomplete line", async () => {
+    const root = await mkdtemp(join(tmpdir(), "optmem-"));
+    const path = join(root, "th", "admissions.jsonl");
+    await mkdir(join(root, "th"));
+    const call = line("run:r1:1:tool:tu1", "tool", 'brain_search {"query":"first"}');
+    await writeFile(path, line("run:r0:1:tool:tu0", "tool", "read {}") + "{not json}\n" + call.slice(0, 20));
+    const [first] = await traces(root);
+    expect(first!.raw.toString()).toContain("{not json}");
+    expect(parseSession(first!.raw, "dross", first!.source.originalPath)!.parts.map(p => p.entry)).toEqual(["r0:1:tool:tu0"]);
+    await appendFile(path, call.slice(20) + line("run:r1:2:tu1", "echo", "Result"));
+    const [second] = await traces(root);
+    expect(second!.raw.subarray(0, first!.raw.length).equals(first!.raw)).toBe(true);
+    expect(second!.sourceFingerprint).not.toBe(first!.sourceFingerprint);
+    expect(parseSession(second!.raw, "dross", second!.source.originalPath)!.parts.map(p => p.entry)).toEqual(["r0:1:tool:tu0", "r1:1:tool:tu1", "r1:2:tu1"]);
   });
 });

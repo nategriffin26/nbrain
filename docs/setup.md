@@ -96,6 +96,7 @@ All in `$BRAIN_HOME/env`; [`env.example`](../env.example) has each one with a co
 | `CLAUDE_SESSIONS`, `CODEX_SESSIONS` | `~/.claude/projects`, `~/.codex/sessions` | Transcript source roots |
 | `OPENCODE_DATABASE`, `OPENCODE_STORAGE` | `~/.local/share/opencode/opencode.db`, `~/.local/share/opencode/storage` | Current database and source-only legacy sessions |
 | `BETTERLEAKS_BIN` | `betterleaks` | Pinned v1.10.0 executable; required for transcript and omp/chat redaction |
+| `DROSS_OPTMEM` | | Dross's optmem directory (`<dir>/<thread>/admissions.jsonl`): each run's tool calls with arguments and results, archived as `dr:<thread>@<day>` sessions |
 | `SKIP_BOTS` | | Bot names whose Rakazo threads and chat turns this brain never records (comma list, case ignored, a trailing `*` matches a prefix). Already-recorded rows stay |
 | `AGENT_PAGES` | | Agents' own Markdown pages to search, as `agent=/absolute/root` pairs (comma list; write `$HOME`, not `~`). Each root is source `pages-<agent>`; a work-scope token sees only its own agent's |
 | `AGENT_FOLDERS` | | Folders a work-scope token may name in `save`'s `file` and `skill_save`'s `from`, as `agent=/absolute/folder` pairs (comma list; an agent may appear more than once). Beside its own pages it reads nothing else on the machine |
