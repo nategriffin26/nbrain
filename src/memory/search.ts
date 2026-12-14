@@ -321,14 +321,13 @@ export async function search(pool: Pool, input: SearchInput, now = new Date()): 
     console.warn(`${new Date().toISOString()} embed: ${error instanceof Error ? error.message : String(error)}`);
     return undefined;
   });
-  const meaning = async (since?: Date): Promise<Ranked[]> => {
+  const meaning = async (fresh?: (local: Sql) => string): Promise<Ranked[]> => {
     const query = await vector;
     if (!query) return [];
     const local = new Sql();
     local.params.push(...sql.params);
     const v = local.add(`[${query.join(",")}]`);
-    const fresh = since ? ` AND i.at >= ${local.add(since)}` : "";
-    return channel(pool, `SELECT id, item_id FROM (SELECT c.id, c.item_id, c.embedding <=> ${v}::halfvec AS d FROM memory.chunks c JOIN memory.items i ON i.id = c.item_id WHERE ${where}${fresh} ORDER BY d LIMIT ${CHANNEL_TOP}) x ORDER BY d`, local.params);
+    return channel(pool, `SELECT id, item_id FROM (SELECT c.id, c.item_id, c.embedding <=> ${v}::halfvec AS d FROM memory.chunks c JOIN memory.items i ON i.id = c.item_id WHERE ${where}${fresh?.(local) ?? ""} ORDER BY d LIMIT ${CHANNEL_TOP}) x ORDER BY d`, local.params);
   };
   const pending: [string, Promise<Ranked[]>][] = [["words", wordChannel(pool, words, where, sql)], ["meaning", meaning()]];
   // each filter the query resolves is a channel of its own; two or more also make one channel of the items that meet them all
@@ -341,8 +340,9 @@ export async function search(pool: Pool, input: SearchInput, now = new Date()): 
   // "the latest Acme email": the best word matches, newest first
   if (RECENCY.test(input.query) && words.length > 0) pending.push(["recent", scoped(local => filters.find(([name]) => name === "source")?.[1](local) ?? "", true)]);
   if (!date && !input.from) {
-    const since = new Date(now.getTime() - FRESH_DAYS * 86_400_000);
-    pending.push(["fresh", scoped(local => ` AND i.at >= ${local.add(since)}`)], ["fresh meaning", meaning(since)]);
+    // what happened in the last FRESH_DAYS up to now; future events stay in the other channels
+    const lately = (local: Sql) => ` AND i.at >= ${local.add(new Date(now.getTime() - FRESH_DAYS * 86_400_000))} AND i.at <= ${local.add(now)}`;
+    pending.push(["fresh", scoped(lately)], ["fresh meaning", meaning(lately)]);
   }
   // an order number, booking code or phone the query names: what holds it exactly
   const codes = words.filter(word => word.length >= 5 && /\d/.test(word));
