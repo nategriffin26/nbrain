@@ -244,6 +244,7 @@ async function storedMail(name: string) {
   inbox<{ path: { id: string } }>((_, tool, input) => {
     if (tool === "users.history.list") return { historyId: "200", history: [{ messagesAdded: [{ message: { id: "same" } }] }] };
     const { id } = input.path;
+    if (id === "refused") throw new Error("HTTP 400 failedPrecondition");
     if (!(id in gmail)) throw new Error("HTTP 404 notFound");
     return { id, threadId: id, internalDate: String(Date.parse(time(1))), labelIds: ["INBOX"], payload: { ...gmail[id], headers: [{ name: "From", value: "Sender <sender@example.com>" }] } };
   });
@@ -255,7 +256,8 @@ async function storedMail(name: string) {
     ('mail.received', 'gmail', 'cut', $1, 'Reminder', E'From: Sender <sender@example.com>\nTo: \n\nPayment reminder\n\nDue date\n\n <td style="vertical-align: top; font-size:', '{}', 'drop'),
     ('mail.received', 'gmail', 'linked', $1, 'Shipped', E'From: Sender <sender@example.com>\nTo: \n\nYour order shipped. Track it: https://t.example.com/p/1', '{}', 'drop'),
     ('mail.received', 'gmail', 'hidden', $1, 'Note', E'From: Sender <sender@example.com>\nTo: \n\nPrivate note', '{}', 'drop'),
-    ('mail.received', 'gmail', 'deleted', $1, 'Gone', E'From: Sender <sender@example.com>\nTo: \n\nOld news', '{}', 'drop')`, [time(1)]);
+    ('mail.received', 'gmail', 'deleted', $1, 'Gone', E'From: Sender <sender@example.com>\nTo: \n\nOld news', '{}', 'drop'),
+    ('mail.received', 'gmail', 'refused', $1, 'Refused', E'From: Sender <sender@example.com>\nTo: \n\nGmail will not read this one', '{}', 'drop')`, [time(1)]);
   await indexEvents(pool);
   await pool.query(`INSERT INTO memory.items (id, source, kind, ext_id, thread, title, at, sender, sender_name, body, meta, hash, origin) VALUES
     ('gmail:imported', 'gmail', 'message', 'imported', 'imported', 'Your table', $1, 'bistro@example.com', 'The Bistro', 'Your table for two is confirmed for Saturday at 7 PM.', '{"labels":["INBOX"],"class":"booking"}', 'i1', 'context'),
@@ -270,9 +272,9 @@ integration("repair-mail rewrites what says more and loses nothing, sets aside w
   try {
     const before = await bodies(pool);
     const lines: string[] = [];
-    // `imported` gains only the header lines the connector writes: not a change
-    expect(await repairMail(pool, { apply: false }, line => lines.push(line))).toEqual({ read: 7, gone: 1, hidden: 1, queued: 0, rewrite: 3, review: 1, calls: 3, skips: 0, clears: 0, imports: 0, written: 0 });
-    expect(lines.map(line => line.split("  ").slice(0, 2).join(" ")).sort()).toEqual(["gmail:cut rewrite", "gmail:linked review", "gmail:partial rewrite", "gmail:stub rewrite"]);
+    // `imported` gains only the header lines the connector writes: not a change; a mail Gmail refuses is reported and skipped
+    expect(await repairMail(pool, { apply: false }, line => lines.push(line))).toEqual({ read: 7, gone: 1, hidden: 1, unreadable: 1, queued: 0, rewrite: 3, review: 1, calls: 3, skips: 0, clears: 0, imports: 0, written: 0 });
+    expect(lines.map(line => line.split("  ").slice(0, 2).join(" ")).sort()).toEqual(["gmail:cut rewrite", "gmail:linked review", "gmail:partial rewrite", "gmail:refused unreadable", "gmail:stub rewrite"]);
     expect(lines.find(line => line.startsWith("gmail:cut"))).toMatch(/adds amounts 40\.00.*drops markup/);
     expect(lines.find(line => line.startsWith("gmail:linked"))).toMatch(/loses 1 of 1 links/);
     await indexEvents(pool);

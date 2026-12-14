@@ -31,6 +31,8 @@ interface Saved {
 
 export interface MailRepair {
   read: number; gone: number; hidden: number;
+  /** Mails Gmail refused to read (a 400 for an id it once listed): reported and left as stored. */
+  unreadable: number;
   /** Items whose event already holds the text read again: the indexer has yet to write them. */
   queued: number;
   rewrite: number; review: number;
@@ -65,12 +67,19 @@ export async function repairMail(pool: Pool, { since, until, ids, apply }: { sin
      WHERE i.source = 'gmail' AND i.ext_id IS NOT NULL AND i.at >= coalesce($1::timestamptz, '-infinity') AND i.at < coalesce($2::timestamptz, 'infinity')
        AND ($3::text[] IS NULL OR i.id = ANY($3)) ORDER BY i.at DESC`, [since ?? null, until ?? null, ids ?? null]);
   const listed = rows.filter(row => row.visible);
-  const counts: MailRepair = { read: 0, gone: 0, hidden: rows.length - listed.length, queued: 0, rewrite: 0, review: 0, calls: 0, skips: 0, clears: 0, imports: 0, written: 0 };
+  const counts: MailRepair = { read: 0, gone: 0, hidden: rows.length - listed.length, unreadable: 0, queued: 0, rewrite: 0, review: 0, calls: 0, skips: 0, clears: 0, imports: 0, written: 0 };
   const found: Found[] = [];
   let next = 0;
   await Promise.all(Array.from({ length: READERS }, async () => {
     for (let row = listed[next++]; row; row = listed[next++]) {
-      const mail = await readPatiently(row.ext_id);
+      let mail: Mail | null;
+      // one mail Gmail refuses must not end a window of thousands before anything is written
+      try { mail = await readPatiently(row.ext_id); }
+      catch (error) {
+        counts.unreadable++;
+        report(`${row.id}  unreadable  ${String((error as Error)?.message ?? error).slice(0, 160)}`);
+        continue;
+      }
       counts.read++;
       if (!mail) { counts.gone++; continue; }
       const { rows: [stored] } = await pool.query<{ title: string; body: string; meta: Record<string, unknown>; event_title: string | null; event_body: string | null; has_event: boolean; records: { id: string; imported: boolean }[] }>(
@@ -200,7 +209,7 @@ export async function repairMailCommand(args: string[]): Promise<void> {
     const list = given.get("ids");
     const ids = list === undefined ? undefined : (await readFile(list, "utf8")).split("\n").flatMap(line => line.trim().split(/\s+/)[0] || []);
     const result = await repairMail(pool, { since: given.get("since"), until: given.get("until"), ids, apply }, line => console.log(line));
-    console.log(`repair-mail: ${result.read} read again (${result.hidden} private left as stored), ${result.gone} no longer in Gmail, ${result.queued} already queued for the indexer`);
+    console.log(`repair-mail: ${result.read} read again (${result.hidden} private left as stored), ${result.gone} no longer in Gmail, ${result.unreadable} Gmail refused to read, ${result.queued} already queued for the indexer`);
     console.log(`repair-mail: ${result.rewrite} to rewrite, ${result.review} set aside for review${ids ? " (listed, so written too)" : ""}`);
     console.log(`repair-mail: of those written, the records loop reads ${result.calls} with the model and skips ${result.skips} (${result.clears} of them dropping a record it read before); ${result.imports} keep imported records`);
     console.log(apply ? `repair-mail: ${result.written} written${result.backup ? `; saved rows in ${result.backup} (--restore compares and puts back)` : ""}` : "repair-mail: dry run; --apply writes");
