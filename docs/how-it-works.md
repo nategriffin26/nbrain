@@ -48,6 +48,7 @@ URLs are canonicalised (tracking parameters removed, `twitter.com` read as `x.co
 - Meaning: Qwen3-Embedding-0.6B vectors through Ollama, in pgvector. If the query's embedding fails or takes over 6 s (Ollama reloading an idle model took 4.2 s), search runs without this channel.
 - Date, person and source channels when the query names one ("last week", "Mom", "texts"), and, when it names two or more, a channel for the items that meet them all.
 - A newest-first channel when the query asks for the latest of something, and one for codes it names (order numbers, bookings, phones).
+- Fresh word and meaning channels over the last 14 days, unless the query names a date or passes `from`. In 106 real Dross needs the answer was a day old or less in 74 and two weeks old or less in 90, and older matches crowded it out of the top ten. On those needs' real queries the fresh channels raised the answer at rank 1 from 39 cases to 45; on queries written blind from the request, from 39 to 49.
 
 Reciprocal rank fusion merges them, one hit per item. An item id in the query comes first. The judge, Cloudflare's Clef on Workers AI, reads the first 30 in one call (about 1.2 s at p90), gives each the probability that it answers the query, and reorders them with the fused rank kept as a 4:1 prior. If the judge fails or takes over 4 s, search logs it and keeps the fused order.
 
