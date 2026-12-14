@@ -103,8 +103,8 @@ create index if not exists items_exact_handles on memory.items using gin (sender
 -- them never matches. `cut` holds a looser copy of the caller's filters, applied before matching so a common needle is
 -- not matched across the whole store ("the" holds 120k items: 2.5 s matched whole, 50 ms for X posts since a date):
 -- `sources`; a window `from`/`to`, which also admits the ids in `dated`; `people` (an item linked to one of them) or
--- `mine` (sent by the owner, or a chat); and `top`, only the newest that many, which search widens when its other
--- filters leave too few.
+-- `mine` (sent by the owner, or a chat); a token's `reach` ({sources, agent}, as reachSql in mcp/types.ts); and `top`,
+-- only the newest that many, which search widens when its other filters leave too few.
 drop function if exists memory.items_containing(text, text);
 create or replace function memory.items_containing(needle text, handle text, cut jsonb default '{}') returns setof text
 language plpgsql stable security definer set search_path = pg_catalog, pg_temp as $$
@@ -119,6 +119,7 @@ begin
 	end if;
 	if cut ? 'people' then filters := filters || ' and exists (select from memory.item_people p where p.item_id = i.id and p.person_id = any($8))'; end if;
 	if (cut->>'mine')::boolean then filters := filters || ' and (i.from_me or i.source = ''chat'')'; end if;
+	if cut ? 'reach' then filters := filters || ' and (i.agent = $10 or i.agent is null and i.source = any($11))'; end if;
 	if cut ? 'top' then filters := filters || ' order by i.at desc, i.id limit $9'; end if;
 	return query execute 'select i.id from memory.items i
 		where (i.body ilike $1 or i.title ilike $1 or i.sender_name ilike $1 or i.sender ilike $2
@@ -130,7 +131,7 @@ begin
 		'%' || replace(replace(replace(substr(listed, 2, length(listed) - 2), '\', '\\'), '%', '\%'), '_', '\_') || '%',
 		array(select jsonb_array_elements_text(cut->'sources')), (cut->>'from')::timestamptz, (cut->>'to')::timestamptz,
 		array(select jsonb_array_elements_text(cut->'dated')), array(select jsonb_array_elements_text(cut->'people')),
-		(cut->>'top')::int;
+		(cut->>'top')::int, cut->'reach'->>'agent', array(select jsonb_array_elements_text(cut->'reach'->'sources'));
 end $$;
 revoke execute on function memory.items_containing(text, text, jsonb) from public;
 -- Verification codes: mail and texts holding a one-time code, which search leaves out unless the query asks for one

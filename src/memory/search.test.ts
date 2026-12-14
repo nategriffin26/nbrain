@@ -366,6 +366,7 @@ describe.runIf(!!process.env.TEST_DATABASE_URL)("literal search and folded histo
       const containing = async (cut: object) => (await pool.query<{ id: string }>("SELECT id FROM memory.items_containing('quay', 'quay', $1) id", [JSON.stringify(cut)])).rows.map(row => row.id);
       expect(await containing({ top: 2 })).toEqual(["quay-code-450", "quay-code-449"]);
       expect(await containing({ sources: ["imessage"] })).toEqual(["quay-text"]);
+      expect(await containing({ reach: { sources: ["note"], agent: "omp" } })).toEqual(["quay-note"]);
       expect((await containing({ from: "2026-02-01T00:00:00Z", to: "2026-02-02T00:00:00Z", dated: ["quay-code-7"] })).sort()).toEqual(["quay-code-7", "quay-note"]);
     } finally {
       await pool.query("DELETE FROM memory.items WHERE id LIKE 'quay-%'");

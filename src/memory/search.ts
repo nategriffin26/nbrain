@@ -415,9 +415,10 @@ async function excludedBy(pool: Pool, input: SearchInput, person: Person[] | und
 }
 
 /** The eligible items a search reads, as a SQL condition on `i` and its parameters, and `cut`: the person, source and
- *  date filters again, loosened to what exact search's match can test before matching (memory.items_containing). */
+ *  date filters and the token's reach again, loosened to what exact search's match can test before matching
+ *  (memory.items_containing). */
 interface Scope { sql: Sql; where: string; cut: Cut }
-interface Cut { sources?: string[]; from?: Date; to?: Date; dated?: string[]; people?: string[]; mine?: true }
+interface Cut { sources?: string[]; from?: Date; to?: Date; dated?: string[]; people?: string[]; mine?: true; reach?: Reach }
 
 /** One pass's channels fused into one hit per item: `order` best first, `best` each item's chunk and the record that
  *  stands for it, `standsFor` each record's source (null when search may not show that source). */
@@ -469,7 +470,7 @@ export async function search(pool: Pool, input: SearchInput, now = new Date()): 
       if (input.cards.project) card.push(`EXISTS (SELECT 1 FROM unnest(card.projects) project WHERE strpos(lower(project), lower(${sql.add(input.cards.project)})) > 0)`);
       clauses.push(`EXISTS (SELECT 1 FROM memory.cards card WHERE ${card.join(" AND ")})`);
     }
-    const cut: Cut = {};
+    const cut: Cut = input.reach ? { reach: input.reach } : {};
     if (filtered && person) {
       clauses.push(personSql("i", person, ids => sql.add(ids)));
       if (person[0]?.kind === "self") cut.mine = true;
