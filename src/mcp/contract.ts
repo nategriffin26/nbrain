@@ -3,7 +3,7 @@
 //   search, fetch, changes, sql the record, verbatim (search and fetch are also the shape ChatGPT deep research calls)
 //   person                      who someone is
 //   library, library_mark       tools, techniques, references and reads the owner kept, and what came of trying them
-//   save, remember, private     writes: keep a thing, leave a note, keep something out
+//   save, private               writes: keep a thing, keep something out
 //   skill_get, skill_save       how a kind of work is done and how things look
 import * as z from "zod";
 import { OWNER, ZONE } from "../config.js";
@@ -120,14 +120,6 @@ export const MCP_TOOLS = {
       title: z.string().optional(),
       why: z.string().optional().describe("Why it is being saved, in the owner's terms"),
       project: z.string().max(200).optional().describe("The project it is for, when there is one"),
-    }),
-  },
-  remember: {
-    description:
-      `Leave a note in ${OS} brain, signed with your agent's name: something ${O} said about how ${OWNER.they} works or what ${OWNER.they} wants, or a fact about ${OWNER.their} life that came up. Quote ${OWNER.them} where you can. Searchable at once (source note).`,
-    input: z.object({
-      text: z.string().min(3).max(1000).describe(`One self-contained statement with absolute dates; quote ${O} where you can`),
-      about: z.string().max(100).optional().describe("A person, project or topic"),
     }),
   },
   private: {

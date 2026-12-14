@@ -64,7 +64,7 @@ create table if not exists brain.model_roles (
 -- from). One item per (source, ext_id): a later copy rewrites it in place.
 -- source: imessage | gmail | x | calendar | chat | omp | saved | research | skill | record | note | wiki | pages-<agent> (an agent's own pages) (and home | dream from an older store)
 -- kind: message | post | event | record | fact | note | page | doc
--- origin: event (from brain.events) | note (memory-mcp's remember) | skill (the skills index) | page (the pages index) | context (loaded from an older store; an event's copy wins over it)
+-- origin: event (from brain.events) | note (memory-mcp's retired remember tool) | skill (the skills index) | page (the pages index) | context (loaded from an older store; an event's copy wins over it)
 create table if not exists memory.items (
 	id text primary key,
 	source text not null,
@@ -504,10 +504,9 @@ drop policy if exists page_visibility on memory.items;
 create policy page_visibility on memory.items for select using (id not in (select memory.restricted_items()));
 drop policy if exists page_chunk_visibility on memory.chunks;
 create policy page_chunk_visibility on memory.chunks for select using (item_id not in (select memory.restricted_items()));
+-- memory_writer no longer inserts items or chunks (remember was retired); these policies only admitted it.
 drop policy if exists item_insert on memory.items;
-create policy item_insert on memory.items for insert with check (current_user='memory_writer');
 drop policy if exists chunk_insert on memory.chunks;
-create policy chunk_insert on memory.chunks for insert with check (current_user='memory_writer');
 
 -- SQL callers cannot bypass a session's private mark. Owners can still rebuild the projection.
 alter table memory.sessions enable row level security;
@@ -542,15 +541,17 @@ end $$;
 revoke execute on function memory.session_parts_containing(text) from public;
 
 -- memory-mcp's writer role, when it exists (`nbrain init` creates it with its password; memory_reader, the read-only role
--- memory_ro logs in through, is created and granted by records.ts prepareReader): memory_writer may INSERT a note
--- (memory.items/chunks) or a capture (brain.events), mark and unmark private, and set a card's status, so sql, remember
--- and the other writes can never reach anything else. It is never a member of memory_reader (that would
--- let it read every table); an install that made it one has that taken back here.
+-- memory_ro logs in through, is created and granted by records.ts prepareReader): memory_writer may INSERT a capture
+-- (brain.events), mark and unmark private, and set a card's status, so save and the other writes can never reach
+-- anything else. An install that granted it inserts on memory.items/chunks for the retired remember tool has them taken
+-- back here. It is never a member of memory_reader (that would let it read every table); an install that made it one
+-- has that taken back here too.
 do $$ begin
 	if exists (select from pg_roles where rolname = 'memory_writer') then
 		grant usage on schema memory, brain to memory_writer;
-		grant insert on memory.items, memory.chunks, brain.events to memory_writer;
-		grant usage on sequence memory.chunks_id_seq to memory_writer;
+		grant insert on brain.events to memory_writer;
+		revoke insert on memory.items, memory.chunks from memory_writer;
+		revoke usage on sequence memory.chunks_id_seq from memory_writer;
 		grant usage on all sequences in schema brain to memory_writer;
 		grant select, insert, delete on memory.private to memory_writer;
 		grant select (id, scope, harness) on memory.sessions to memory_writer;

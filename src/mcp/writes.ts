@@ -1,53 +1,12 @@
-// The writes an agent makes through memory-mcp, as memory_writer (INSERT on items/chunks, select/insert/delete on private,
-// nothing else; what a write needs to read, it reads through the reader): remember leaves a note, private keeps something
-// out. Each is signed with the token's signer, never a name the caller gives.
-import { randomBytes } from "node:crypto";
+// The writes an agent makes through memory-mcp, as memory_writer (select/insert/delete on private, nothing else of the
+// record; what a write needs to read, it reads through the reader): private keeps something out. Each is signed with the
+// token's signer, never a name the caller gives.
 import type { Pool } from "pg";
 import { MCP_TOOLS } from "./contract.js";
 import { type Agent, type Call, has, inReach, reachOf, ScopeError, type Tool } from "./types.js";
-import { embed } from "../memory/store.js";
-import { chunkBody, sha256 } from "../memory/text.js";
 
 const clean = (text: unknown) => String(text ?? "").replaceAll("\u0000", "").trim();
 const writerOf = (call: Call): Pool => { if (!call.writer) throw new Error("writes are off: MEMORY_WRITER_DATABASE_URL is not set"); return call.writer; };
-
-/** One note as a new item (source note, kind note); never touches an existing row. A work token's note is its own agent's
- *  part of the record, so it can read back what it kept; a life token's is the owner's record. */
-async function remember(call: Call, args: Record<string, unknown>) {
-  const writer = writerOf(call);
-  const signer = call.agent.signer;
-  const text = clean(args.text), about = clean(args.about);
-  const at = new Date();
-  const id = `${signer.toLowerCase().replace(/[^a-z0-9]+/g, "")}:${at.toISOString().replace(/\D/g, "").slice(0, 14)}-${randomBytes(3).toString("hex")}`;
-  const title = about || `${signer} note`;
-  const hash = sha256(JSON.stringify([title, at.toISOString(), text, [], [], null]));
-  const chunks = chunkBody(text).map(chunk => {
-    const input = `${title.slice(0, 256)}\nDate: ${at.toISOString().slice(0, 10)}\n${chunk.text}`.slice(0, 2000);
-    return { ...chunk, input, embed_hash: sha256(input) };
-  });
-  const vectors = await embed(chunks.map(chunk => chunk.input));
-  const client = await writer.connect();
-  try {
-    await client.query("BEGIN");
-    await client.query("SELECT pg_advisory_xact_lock(hashtext('memory-mcp.remember'))");
-    // under the lock, so a twin call waits and then sees this note committed
-    const { rows: same } = await call.reader.query("SELECT id FROM memory.items WHERE source = 'note' AND sender = $2 AND body = $1 LIMIT 1", [text, signer]);
-    if (same.length > 0) { await client.query("ROLLBACK"); return { kept: false, why: `A ${signer} note already says exactly this.`, id: same[0].id }; }
-    await client.query(
-      `INSERT INTO memory.items (id, source, kind, ext_id, title, at, sender, sender_name, body, meta, hash, origin, agent) VALUES ($1, 'note', 'note', $1, $2, $3, $4, $4, $5, $6, $7, 'note', $8)`,
-      [id, title, at, signer, text, JSON.stringify({ by: signer, via: "memory-mcp", ...(about ? { about } : {}) }), hash, reachOf(call.agent)?.agent ?? null]);
-    for (const [index, chunk] of chunks.entries()) await client.query(
-      `INSERT INTO memory.chunks (item_id, part, start_at, end_at, heading, people, context, text, embed_hash, embedding) VALUES ($1, $2, $3, $4, $5, '', '', $6, $7, $8::halfvec)`,
-      [id, chunk.part, chunk.start, chunk.end, chunk.section ? `${title} — ${chunk.section}` : title, chunk.text, chunk.embed_hash, `[${vectors[index]!.join(",")}]`]);
-    await client.query("COMMIT");
-    return { kept: true, id, by: signer, ...(about ? { about } : {}), at: at.toISOString() };
-  } catch (error) {
-    await client.query("ROLLBACK").catch(() => undefined);
-    throw error;
-  } finally {
-    client.release();
-  }
-}
 
 /** What `private` stores for an item: the item, or its whole thread as thread:<source>:<thread>. An item this token may not
  *  open is refused exactly like one that does not exist, so a refusal says nothing about what is there. */
@@ -100,6 +59,5 @@ async function markPrivate(call: Call, args: Record<string, unknown>) {
 }
 
 export const WRITE_TOOLS: Record<string, Tool> = {
-  remember: { ...MCP_TOOLS.remember, scopes: ["write"], write: true, run: remember },
   private: { ...MCP_TOOLS.private, scopes: ["write"], write: true, run: markPrivate },
 };

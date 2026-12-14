@@ -23,7 +23,7 @@ These arrive without a connector:
 
 - `chat`: conversations your own bots write into `brain.events` as `chat.turn` events. No connector for them ships here. A writer that files a turn for one of your agents (`data.agent` on the event) makes it that agent's part of the record.
 - `saved` and `research`: what the `save` tool or `nbrain save` keeps. `nbrain save … --as research` stores a research write-up as source `research`: searchable by work tokens, never carded.
-- `note`: what agents leave with `remember`, searchable at once. A note kept with a work token is that agent's part.
+- `note`: notes agents left with the retired `remember` tool. A note kept with a work token is that agent's part.
 - `pages-<agent>`: the Markdown pages each agent keeps in `AGENT_PAGES`. A Git notebook contributes only committed files, even when a file has unsaved changes or a staged deletion. Other folders contribute their files on disk. The index skips journals, hidden folders and symlinks. It replaces changed pages and removes deleted pages within a minute. Marking a source private hides a page that cites it immediately. The next pass indexes the remaining lines.
 
 An item can be marked as one agent's part of the record (`memory.items.agent`): its pages, its chats, and anything else a writer files for it, such as a work agent's work items. Unmarked items are your own record.
@@ -144,7 +144,7 @@ Every caller is a token: an agent name and its scopes. A tool is offered to a to
 | `fetch` | work, life, archive |
 | `person` | life |
 | `sql` | archive |
-| `save`, `remember`, `private`, `library_mark`, `skill_save` | write |
+| `save`, `private`, `library_mark`, `skill_save` | write |
 
 - `work` searches and opens only X bookmarks, saved pages, research notes, skills, coding sessions and an older store's `wiki` from your own record, plus the part of the record marked for the agent the token is named for (its pages, chats, notes and work items). Another agent's part needs life scope: it holds what that agent knows of your life or work.
 - `life` adds people and every source, including mail, texts, calendar, records, chats and notes, and private items when asked.
@@ -157,7 +157,7 @@ Privacy and safety:
 - **What leaves.** Brain content leaves only in model calls: to Workers AI (each search's query and its first 30 hits, to judge) and to `LLM_URLS` (records, library triage, image descriptions); and in the Sunday message through `BRAIN_NOTIFY`. Other outbound requests fetch what you asked to keep: a saved URL, X bookmarks and their links, YouTube transcripts, the pages of reference cards.
 - **Private.** `private` marks an item or its whole thread. Search, `fetch`, `changes`, the library and its captures leave it out; only a life-scope `search` or `fetch` with `private: true` opens it. It stays in the record, and `sql` still reads it.
   Session private marks also hide the corresponding owner turns from ordinary reads. Marking one omp item private hides its prompt and the response up to the next prompt in session listings, searches and fetches. Session catalog and part tables enforce session private marks for SQL readers. Private sessions have no read override.
-- **Least privilege.** The server never gets the Postgres superuser. It reads as `memory_ro`, which can only `SELECT` schema `memory`, and writes as `memory_writer`, which can only insert notes and saves, mark and unmark private, and set a card's status.
+- **Least privilege.** The server never gets the Postgres superuser. It reads as `memory_ro`, which can only `SELECT` schema `memory`, and writes as `memory_writer`, which can only insert saves, mark and unmark private, and set a card's status.
 - **Hashed tokens.** `$BRAIN_HOME/memory-mcp/tokens.json` stores only the SHA-256 of each token.
 - **Logs and a kill switch.** Each call is logged with its arguments clipped and never its result; writes log metadata only. Caller-fixable input errors log numeric `400` and return their corrective message; scope refusals log `"refused"`. Internal failures log `"error"` and return a generic message. Health readers must exclude caller errors and refusals. `touch $BRAIN_HOME/memory-mcp/DISABLED` makes `/mcp` answer 503.
 

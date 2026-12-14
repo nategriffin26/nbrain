@@ -112,7 +112,7 @@ For a client on another machine, run it with `--remote` on the brain's machine a
 | `work` | `search`, `sessions`, `session_search`, `fetch`, `changes`, `library` and `skill_get`, over X bookmarks, saved pages, research notes, skills and coding sessions |
 | `life` | The same tools plus `person`, over every source, including mail, texts, calendar, records, chats and notes, and private items when asked |
 | `archive` | `sql` (read-only SQL over schema `memory`) and `fetch` of any item |
-| `write` | `save`, `remember`, `private`, `library_mark` and `skill_save` |
+| `write` | `save`, `private`, `library_mark` and `skill_save` |
 
 Give each agent the least it needs:
 

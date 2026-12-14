@@ -35,7 +35,6 @@ It runs on your machine. Brain content leaves it only in model calls and in the 
 | `library_mark` | write | Record that a card was tried, adopted or dropped, and why |
 | **Writes** | | |
 | `save` | write | Keep a URL, text or local file; searchable in about a minute, carded within minutes |
-| `remember` | write | Leave a note, signed with the agent's name |
 | `private` | write | Hide an item, thread or session; private sessions stay out of listing, search, fetch and SQL |
 | **Skills and styles** | | |
 | `skill_get` | work, life | The catalog, or one skill or style with its files; a design system also with its DESIGN.md, components and blocks |
@@ -48,7 +47,7 @@ A token sees only the tools its scopes allow. `search` and `fetch` also answer i
 | `work` | The record limited to X bookmarks, saved pages, research notes, skills, coding sessions and its own agent's part (its pages, chats, notes and work items) |
 | `life` | People, and every source, including mail, texts, calendar, records and chats |
 | `archive` | `sql`, and `fetch` of any item |
-| `write` | `save`, `remember`, `private`, `library_mark`, `skill_save` |
+| `write` | `save`, `private`, `library_mark`, `skill_save` |
 
 ## Requirements
 

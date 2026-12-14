@@ -77,7 +77,7 @@ All in `$BRAIN_HOME/env`; [`env.example`](../env.example) has each one with a co
 | `TZ` | the system zone | Your time zone: days, "this morning" and every rendered time |
 | `BRAIN_NAME` | `nbrain` | The server's name in clients and the head of its instructions |
 | `DATABASE_URL` | | Postgres superuser URL, for ingest and the CLI only |
-| `MEMORY_RO_DATABASE_URL`, `MEMORY_WRITER_DATABASE_URL` | | The server's roles; `nbrain init` writes them. Without a writer URL, `remember`, `save` and `skill_save` are off |
+| `MEMORY_RO_DATABASE_URL`, `MEMORY_WRITER_DATABASE_URL` | | The server's roles; `nbrain init` writes them. Without a writer URL, `save`, `private`, `library_mark` and `skill_save` are off |
 | `KEYCHAIN_PREFIX` | | Keep the role passwords and the Workers AI token in the macOS login Keychain instead |
 | `MEMORY_MCP_PORT` | `8830` | The server's port on 127.0.0.1 |
 | `PUBLIC_URL` | | HTTPS origin for remote clients and OAuth ([connect](connect.md#remote-access)) |
