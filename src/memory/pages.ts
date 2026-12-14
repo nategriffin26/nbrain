@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import type { Pool } from "pg";
 import { AGENT_PAGES } from "../config.js";
+import { ITEM_SOURCES } from "../mcp/contract.js";
 import { pageSource } from "../mcp/types.js";
 import { resolveCitations, type Citation } from "./citations.js";
 import { type ItemInput, writeItems } from "./store.js";
@@ -49,8 +50,9 @@ async function* pages(root: string): AsyncGenerator<Page> {
 }
 
 // A tag applies to its line. Files and other local references do not pretend to
-// be nbrain receipts. An nbrain receipt that cannot be opened fails closed.
-const receipt = /^(?:session|chat|omp|gmail|imessage|calendar|record|rec|x|research|note|saved|wiki|skill):/;
+// be nbrain receipts: an nbrain receipt names an item source, a session or a record
+// (rec:), and one that cannot be opened fails closed.
+const receipt = new RegExp(`^(?:${["session", "rec", ...ITEM_SOURCES].join("|")}):`);
 function activeSources(line: string, now: Date): Citation[] | undefined {
   const refs: Citation[] = [];
   const fields = new Map<string, string>();
