@@ -91,17 +91,20 @@ const amounts = (text: string) =>
 const MARKUP = /<(?:!--|!doctype\s|[a-z][a-z0-9]*(?:\s[^<>]*)?(?:\/?>|$))/i;
 
 /**
- * The text a mail carries: its plain part, unless that part holds HTML markup, or the HTML part's text has twice its
- * words or a money figure it lacks. Transactional mail often sends only a preheader, or a different summary, as plain text.
+ * The text a mail carries: its plain part (read as HTML when it holds markup), unless the HTML part's text has twice its
+ * words or more money figures the plain part lacks than the reverse. Transactional mail often sends only a preheader,
+ * or a different summary, as plain text; promotions often put their text in the plain part and pictures in the HTML.
  */
 export function mailText(mail: Pick<Mail, "plain" | "html" | "snippet">): string {
   const html = mail.html && htmlText(decode(mail.html));
   if (!mail.plain) return html ?? mail.snippet;
-  const plain = decode(mail.plain);
-  if (MARKUP.test(plain)) return html ?? htmlText(plain);
+  const raw = decode(mail.plain);
+  const plain = MARKUP.test(raw) ? htmlText(raw) : raw;
   if (html === null) return plain;
-  const shown = amounts(plain);
-  return words(html) > 2 * words(plain) || [...amounts(html)].some(each => !shown.has(each)) ? html : plain;
+  const [inPlain, inHtml] = [amounts(plain), amounts(html)];
+  const htmlOnly = [...inHtml].filter(each => !inPlain.has(each)).length;
+  const plainOnly = [...inPlain].filter(each => !inHtml.has(each)).length;
+  return words(html) > 2 * words(plain) || htmlOnly > plainOnly ? html : plain;
 }
 
 /** The event one mail makes. */

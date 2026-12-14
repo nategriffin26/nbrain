@@ -152,7 +152,7 @@ integration("Gmail keeps the ends of long text and HTML parts across Executor re
   } finally { await pool.end(); }
 });
 
-integration("Gmail stores the part that carries the mail, not a preheader stub or HTML sent as plain text", async () => {
+integration("Gmail stores the part that carries the mail, not a preheader stub, a picture-only HTML part or HTML sent as plain text", async () => {
   const { pool } = await freshDatabase("parts");
   try {
     await cursorOk(pool, "gmail", "100");
@@ -168,6 +168,9 @@ integration("Gmail stores the part that carries the mail, not a preheader stub o
       // A receipt whose plain part is whole keeps it, links included.
       receipt: ["Receipt from Example Labs $10.00 Paid September 14, 2026\r\nDownload receipt (https://pay.example.com/r/1)\r\nThanks for your business.",
         "<html><body><p>Receipt from Example Labs</p><p>$10.00</p><p>Paid September 14, 2026</p><p><a href=\"https://pay.example.com/r/1\">Download receipt</a></p><p>Thanks for your business.</p></body></html>"],
+      // A store's promotion: its plain part lists the deals after a stray Outlook comment; its HTML part is pictures under a headline.
+      deals: ["<!--[if mso]><table><tr><td><![endif]-->\r\nGift finds under $25: https://shop.example.com/g\r\nDesk lamp $19.99\r\nWool socks $12.50\r\nCoffee grinder $34.00",
+        "<html><body><p>Gifts under $50</p><img alt=\"Desk lamp\" src=\"https://img.example.com/1.png\"><img alt=\"Wool socks\" src=\"https://img.example.com/2.png\"></body></html>"],
     };
     inbox<{ path: { id: string } }>((_, tool, input) => {
       if (tool === "users.history.list") return { historyId: "200", history: [{ messagesAdded: Object.keys(mails).map(id => ({ message: { id } })) }] };
@@ -184,6 +187,8 @@ integration("Gmail stores the part that carries the mail, not a preheader stub o
     expect(await text("statement")).toContain("Your account statements are ready.");
     expect(await text("statement")).not.toMatch(/doctype|mj-column/);
     expect(await text("receipt")).toContain("Download receipt (https://pay.example.com/r/1)");
+    expect(await text("deals")).toMatch(/Gift finds under \$25: https:\/\/shop\.example\.com\/g\s+Desk lamp \$19\.99/);
+    expect(await text("deals")).not.toContain("[if mso]");
   } finally { await pool.end(); }
 });
 
