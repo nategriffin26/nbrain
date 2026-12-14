@@ -51,7 +51,11 @@ integration("repair-times dates bookmarks by their posts and ends all-day events
     expect(await repairTimes(pool, false)).toEqual({ x: { events: 2, items: 2, cards: 1, skips: 1 }, calendar: { events: 2, items: 3 }, queue: { before: 0, after: 0 } });
     expect(await events()).toEqual(stored);
 
+    // a repair is not a change: Dross's arrivals read a calendar item's updated_at as one
+    const updated = async () => (await pool.query("SELECT id, updated_at FROM memory.items ORDER BY id")).rows.map(row => [row.id, row.updated_at.toISOString()]);
+    const before = await updated();
     expect(await repairTimes(pool, true)).toEqual({ x: { events: 2, items: 2, cards: 1, skips: 1 }, calendar: { events: 2, items: 3 }, queue: { before: 0, after: 0 } });
+    expect(await updated()).toEqual(before);
     const items = async () => (await pool.query("SELECT id, at, meta->>'end' AS end, meta->>'bookmark_found_at' AS found, body FROM memory.items ORDER BY id")).rows
       .map(({ id, at, end, found, body }) => ({ id, at: at.toISOString(), end, found, body }));
     const repaired = [

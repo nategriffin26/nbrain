@@ -113,6 +113,8 @@ export interface ItemInput {
   contexts?: Map<string, string>;
   /** Write even when the hash matches: contexts and meta are not in it (enrichment rewrites an item whose text did not change). */
   force?: true;
+  /** A repair of how the item was stored, not a change to it: its updated_at stays. */
+  repair?: true;
 }
 
 /** The embedding input of a chunk: its context line first, then heading, date and people, then its text. */
@@ -214,10 +216,12 @@ export async function writeItems(pool: Pool, items: readonly ItemInput[]): Promi
        ON CONFLICT (id) DO UPDATE SET source = excluded.source, kind = excluded.kind, ext_id = excluded.ext_id, thread = excluded.thread, thread_title = excluded.thread_title, title = excluded.title, at = excluded.at,
          sender = excluded.sender, sender_name = excluded.sender_name, recipients = excluded.recipients, from_me = excluded.from_me, url = excluded.url, body = excluded.body, meta = excluded.meta,
          hash = excluded.hash, origin = excluded.origin, event_id = excluded.event_id, agent = excluded.agent,
-         -- Correcting the speaker on a historical worker launch is not a new turn.
-         updated_at = CASE WHEN excluded.source='omp' AND excluded.meta->>'attribution'='brief' AND memory.items.from_me
+         -- A repair of how an item was stored is not a change to it, nor is correcting the speaker on a historical worker
+         -- launch a new turn: Dross's arrivals read a calendar item's updated_at as the calendar changing.
+         updated_at = CASE WHEN memory.items.id = ANY($2::text[]) OR excluded.source='omp' AND excluded.meta->>'attribution'='brief' AND memory.items.from_me
            THEN memory.items.updated_at ELSE now() END`,
-      [JSON.stringify(writes.map(({ item }) => ({ id: item.id, source: item.source, kind: item.kind, ext_id: item.ext_id ?? null, thread: item.thread ?? null, thread_title: item.thread_title ?? null, title: item.title, at: item.at.toISOString(), sender: item.sender ?? null, sender_name: item.sender_name ?? null, recipients: item.recipients ?? [], from_me: item.from_me ?? false, url: item.url ?? null, body: item.body, meta: item.meta ?? {}, hash: item.hash, origin: item.origin, event_id: item.event_id ?? null, agent: item.agent ?? null })))],
+      [JSON.stringify(writes.map(({ item }) => ({ id: item.id, source: item.source, kind: item.kind, ext_id: item.ext_id ?? null, thread: item.thread ?? null, thread_title: item.thread_title ?? null, title: item.title, at: item.at.toISOString(), sender: item.sender ?? null, sender_name: item.sender_name ?? null, recipients: item.recipients ?? [], from_me: item.from_me ?? false, url: item.url ?? null, body: item.body, meta: item.meta ?? {}, hash: item.hash, origin: item.origin, event_id: item.event_id ?? null, agent: item.agent ?? null }))),
+       writes.filter(({ item }) => item.repair).map(({ item }) => item.id)],
     );
     await client.query("DELETE FROM memory.item_people WHERE item_id = ANY($1)", [finalIds]);
     const links = writes.flatMap(({ item, roles: on }) => on.filter(each => person.has(each.id)).map(each => ({ item_id: item.id, person_id: each.id, role: each.role })));

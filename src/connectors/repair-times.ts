@@ -74,7 +74,7 @@ export async function repairTimes(pool: Pool, apply: boolean): Promise<TimesRepa
         const item = itemOfEvent(event)!;
         const hash = itemHash(item);
         if (row.kind === "calendar.changed") {
-          if (row.item_hash !== hash) { writes.push(item); result.calendar.items++; }
+          if (row.item_hash !== hash) { writes.push({ ...item, repair: true }); result.calendar.items++; }
           continue;
         }
         if (typeof event.data.bookmark_found_at !== "string") continue; // dated by its post from the start
@@ -83,7 +83,7 @@ export async function repairTimes(pool: Pool, apply: boolean): Promise<TimesRepa
         const card = row.card_hash === prior, skip = row.skip_hash === prior;
         if (row.item_hash === hash && !card && !skip) continue;
         const carded = card || row.card_hash === hash ? { what: row.what!, why: row.why! } : undefined;
-        writes.push({ ...item, contexts: cardContexts({ body: item.body, meta: item.meta ?? {} }, carded), force: true });
+        writes.push({ ...item, contexts: cardContexts({ body: item.body, meta: item.meta ?? {} }, carded), force: true, repair: true });
         result.x.items++;
         if (card || skip) moves.push({ id: row.item_id!, from: prior, to: hash, at: item.at.toISOString(), card, skip });
         if (card) result.x.cards++;

@@ -113,7 +113,7 @@ export async function repairMail(pool: Pool, { since, until, ids, apply }: { sin
   for (const each of chosen) {
     const saved = (await pool.query<{ saved: Saved }>(SAVED, [each.id])).rows[0]!.saved;
     await appendFile(backup, `${JSON.stringify(saved)}\n`, { mode: 0o600 });
-    if (each.direct) counts.written += await writeItems(pool, [{ ...saved.item, at: new Date(saved.item.at), body: each.body }]);
+    if (each.direct) counts.written += await writeItems(pool, [{ ...saved.item, at: new Date(saved.item.at), body: each.body, repair: true }]);
     else if (await insertEvent(pool, each.event, "update") === "same") counts.queued++;
     else counts.written++;
   }
@@ -151,7 +151,7 @@ export async function restoreMail(pool: Pool, file: string, apply: boolean, repo
     report(`${item.id}  ${changes.join("; ") || "as saved"}`);
     if (!apply) continue;
     if (event) await pool.query("UPDATE brain.events SET title = $2, body = $3, url = $4, data = $5 WHERE id = $1", [event.id, event.title, event.body, event.url, JSON.stringify(event.data)]);
-    await writeItems(pool, [{ ...item, at: new Date(item.at), force: true }]);
+    await writeItems(pool, [{ ...item, at: new Date(item.at), force: true, repair: true }]);
     const model = records.filter(record => record.extractor.startsWith("extraction:"));
     const db = await pool.connect();
     try {
