@@ -151,20 +151,23 @@ function asksForCode(query: string): boolean {
   return /\b(codes?|otp|one[- ]time|password|passcode|2fa|verification|authenticate|\d{4,8})\b/i.test(rest);
 }
 
-/** What a search may show of `alias` whatever the caller's filters: no memory line, nothing superseded or hidden, only
- *  what the token may read, and no verification code unless the query asks for one. A record stands for the item it was
- *  read from only when that item passes this too. */
+/** What a search may show of `alias` whatever the caller's filters, beside `visibleSql`: no memory line, nothing
+ *  superseded, only what the token may read, and no verification code unless the query asks for one. A record stands for
+ *  the item it was read from only when that item passes this too; visibility needs no second check there, since a
+ *  record is hidden with its source (memory.hidden_sources) and records are read only from mail, texts and calendar,
+ *  which no restriction covers. */
 function eligibleSql(alias: string, input: SearchInput, includeCodes: boolean, sql: Sql): string[] {
-  const clauses = [`${alias}.source <> 'memory'`, currentSql(alias), visibleSql(alias, input.private)];
+  const clauses = [`${alias}.source <> 'memory'`, currentSql(alias)];
   if (!includeCodes) clauses.push(withoutCodes(alias));
   if (input.reach) clauses.push(reachSql(alias, sql.add(input.reach.sources), sql.add(input.reach.agent)));
   return clauses;
 }
 
-/** A record that may date an item: current (not replaced or retracted by a correction) and not hidden. Search and
- *  `excludedBy` read record dates only through this. */
+/** A record that may date an item: current (not replaced or retracted by a correction) and not itself marked private.
+ *  Search and `excludedBy` read record dates only through this. A record hidden because its source is dates only
+ *  hidden items, which search leaves out anyway, so the marks are the one thing to check (hidden_sources costs ~0.1 s). */
 function datingRecord(alias: string, privateItems = false): string {
-  return `${alias}.superseded_by IS NULL${privateItems ? "" : ` AND ${alias}.id NOT IN (SELECT memory.hidden_sources())`}`;
+  return `${alias}.superseded_by IS NULL${privateItems ? "" : ` AND ${alias}.id NOT IN (SELECT v.target FROM memory.private v)`}`;
 }
 
 /** Day bound of a from/to filter: a bare date is a whole local day (`to` inclusive). */
@@ -297,7 +300,7 @@ export function matchesDate(date: DateMention | undefined, at: Date, text: strin
 }
 
 /** Records among `items`, each with the item it was read from and that item's first chunk; null when search may not show
- *  that item (a code, hidden, superseded, out of reach), and the record, which repeats it, is left out too. */
+ *  that item (a code, superseded, out of reach), and the record, which repeats it, is left out too. */
 async function recordSources(pool: Pool, items: string[], input: SearchInput, includeCodes: boolean): Promise<Map<string, Ranked | null>> {
   const sql = new Sql();
   const records = sql.add(items);
@@ -321,11 +324,12 @@ export async function judge(query: string, documents: readonly string[]): Promis
   });
 }
 
-/** Up to OUTSIDE of the unfiltered pass's first hits (`candidates`, item ids best first) that the caller's filters left out
- *  and `results` do not show, each with the filters that left it out; only those are rendered. */
-async function outsideOf(results: Result[], candidates: string[], excluded: Map<string, Filter[]>, render: (items: string[]) => Promise<Result[]>): Promise<OutsideHit[]> {
-  const shown = new Set(results.flatMap(hit => [hit.id, ...(hit.folded ?? []).map(each => each.id)]));
-  const chosen = candidates.filter(id => !shown.has(id) && excluded.get(id)?.length);
+/** The unfiltered pass's first hits (`candidates`, item ids best first) that the caller's filters left out, each with the
+ *  filters that left it out; `render` shows only those (up to OUTSIDE). The filtered results pass every filter, so none
+ *  of these is among them, and this runs beside them. */
+async function outsideOf(pool: Pool, input: SearchInput, person: Person[] | undefined, candidates: string[], render: (items: string[]) => Promise<Result[]>): Promise<OutsideHit[]> {
+  const excluded = await excludedBy(pool, input, person, candidates);
+  const chosen = candidates.filter(id => excluded.get(id)?.length);
   if (chosen.length === 0) return [];
   return (await render(chosen)).map(({ id, chunk, title, source, date, who, quote }) => ({ id, chunk, title, source, date, who, quote, excluded_by: excluded.get(id)! }));
 }
@@ -393,7 +397,7 @@ export async function search(pool: Pool, input: SearchInput, now = new Date()): 
   const windowed = from || to ? await recordDated(pool, [[from, to]], input.private) : [];
   const scope = (filtered: boolean): Scope => {
     const sql = new Sql();
-    const clauses = eligibleSql("i", input, includeCodes, sql);
+    const clauses = [...eligibleSql("i", input, includeCodes, sql), visibleSql("i", input.private)];
     if (input.cards) {
       const card = ["card.item_id = i.id"];
       if (input.cards.kind) card.push(`card.kind = ${sql.add(input.cards.kind)}`);
@@ -416,9 +420,8 @@ export async function search(pool: Pool, input: SearchInput, now = new Date()): 
       return renderHits(pool, await groupHits(pool, rows, talk, count, input, includeCodes), [], row => ({ text: row.text, strength: "strong", why: "exact" }), input.query);
     };
     const [rows, wideRows] = await Promise.all([nobody ? [] : exactRows(pool, input.query, filtered), wide ? exactRows(pool, input.query, wide) : []]);
-    const candidates = wideRows.slice(0, limit).map(row => row.item_id);
-    const [results, excluded] = await Promise.all([shown(rows, limit), excludedBy(pool, input, person, candidates)]);
-    const outsideHits = await outsideOf(results, candidates, excluded, items => shown(wideRows.filter(row => items.includes(row.item_id)), OUTSIDE));
+    const [results, outsideHits] = await Promise.all([shown(rows, limit),
+      outsideOf(pool, input, person, wideRows.slice(0, limit).map(row => row.item_id), items => shown(wideRows.filter(row => items.includes(row.item_id)), OUTSIDE))]);
     const ids = rows.map(row => row.item_id);
     return { results, ...(results.length ? {} : { nothing_strong: true }), ...outsideField(outsideHits), ...resolved, ms: Date.now() - started, channels: { exact: rows.length },
       ...(input.trace ? { trace: { channels: { exact: ids }, fused: ids } } : {}) };
@@ -506,63 +509,64 @@ export async function search(pool: Pool, input: SearchInput, now = new Date()): 
   let order = ranking.order;
 
   const fusedOrder = input.trace ? order.map(each => each.item) : [];
-  const candidates = wideRanking?.order.slice(0, limit).map(each => each.item) ?? [];
-  // the judged head, and room for the texts a conversation already shows
-  const [details, excluded] = await Promise.all([hitRows(pool, order.slice(0, Math.max(JUDGE_TOP, limit * 2)).map(each => each.id)), excludedBy(pool, input, person, candidates)]);
-  const head = order.slice(0, JUDGE_TOP).filter(each => details.has(each.id));
-  const rows = [...details.values()];
-  const [talk, body] = await evidence(pool, rows, rows.flatMap(row => best.get(row.item_id)?.record ?? []), input, includeCodes);
-  const ownerWords = new Set(queryWords(`${OWNER.name} ${OWNER.fullName}`));
-  const contentWords = words.filter(word => !ownerWords.has(word) && !SOURCE_WORDS.some(([pattern]) => pattern.test(word)));
-  const firstWord = input.query.match(/[\p{L}][\p{L}\p{N}'’_.@+-]*/u)?.[0];
-  const knownNames = new Set([ASSISTANT, ...[...(person ?? []), ...named].flatMap(each => [each.name, ...each.aliases])].flatMap(queryWords));
-  const names = new Set(queryWords((input.query.match(/\b(?:\p{Lu}[\p{L}\p{N}'’_.@+-]*|[\p{L}]+\d[\p{L}\p{N}_.-]*)\b/gu) ?? [])
-    .filter(word => word !== firstWord || knownNames.has(queryWords(word)[0] ?? "") || /[a-z][A-Z]|\d|^[A-Z]{2,}$/.test(word)).join(" ")));
-  const temporal = /^(?:sunday|monday|tuesday|wednesday|thursday|friday|saturday|dst|am|pm|central)$/i;
-  const anchors = contentWords.filter(word => names.has(word) && !(date && temporal.test(word)));
-  const relevance = new Map<number, number>();
-  const scores = input.judge !== false && workersAiSet() && head.length > 1 ? await judge(input.query, head.map(each => {
-    const row = details.get(each.id)!;
-    const evidence = talk.get(row.item_id)?.map(line => `${line.who}: ${line.body}`).join("\n") ?? body.get(row.item_id) ?? row.text;
-    return `${row.title} · ${row.who} · ${row.at.toISOString().slice(0, 10)}\n${row.context.slice(0, 160)}\n${quoteOf(evidence, queryTerms, 300, row.start_at)}`.slice(0, JUDGE_CHARS).toWellFormed();
-  })).catch((error: unknown) => { console.warn(`${new Date().toISOString()} judge: ${error instanceof Error ? error.message : String(error)}`); return undefined; }) : undefined;
-  if (scores) {
-    for (const [index, score] of scores.entries()) relevance.set(head[index]!.id, score);
-    const reordered = head.map((each, index) => ({ each, prior: index + 1, score: scores[index]! })).sort((a, b) => b.score - a.score)
-      .map((entry, rank) => ({ ...entry, fused: JUDGE_PRIOR / (RRF_K + entry.prior) + 1 / (RRF_K + rank + 1) }))
-      .sort((a, b) => b.fused - a.fused || a.prior - b.prior);
-    order = [...reordered.map(entry => entry.each), ...order.slice(JUDGE_TOP)];
-  }
+  const resultsOf = async (): Promise<Result[]> => {
+    // the judged head, and room for the texts a conversation already shows
+    const details = await hitRows(pool, order.slice(0, Math.max(JUDGE_TOP, limit * 2)).map(each => each.id));
+    const head = order.slice(0, JUDGE_TOP).filter(each => details.has(each.id));
+    const rows = [...details.values()];
+    const [talk, body] = await evidence(pool, rows, rows.flatMap(row => best.get(row.item_id)?.record ?? []), input, includeCodes);
+    const ownerWords = new Set(queryWords(`${OWNER.name} ${OWNER.fullName}`));
+    const contentWords = words.filter(word => !ownerWords.has(word) && !SOURCE_WORDS.some(([pattern]) => pattern.test(word)));
+    const firstWord = input.query.match(/[\p{L}][\p{L}\p{N}'’_.@+-]*/u)?.[0];
+    const knownNames = new Set([ASSISTANT, ...[...(person ?? []), ...named].flatMap(each => [each.name, ...each.aliases])].flatMap(queryWords));
+    const names = new Set(queryWords((input.query.match(/\b(?:\p{Lu}[\p{L}\p{N}'’_.@+-]*|[\p{L}]+\d[\p{L}\p{N}_.-]*)\b/gu) ?? [])
+      .filter(word => word !== firstWord || knownNames.has(queryWords(word)[0] ?? "") || /[a-z][A-Z]|\d|^[A-Z]{2,}$/.test(word)).join(" ")));
+    const temporal = /^(?:sunday|monday|tuesday|wednesday|thursday|friday|saturday|dst|am|pm|central)$/i;
+    const anchors = contentWords.filter(word => names.has(word) && !(date && temporal.test(word)));
+    const relevance = new Map<number, number>();
+    const scores = input.judge !== false && workersAiSet() && head.length > 1 ? await judge(input.query, head.map(each => {
+      const row = details.get(each.id)!;
+      const evidence = talk.get(row.item_id)?.map(line => `${line.who}: ${line.body}`).join("\n") ?? body.get(row.item_id) ?? row.text;
+      return `${row.title} · ${row.who} · ${row.at.toISOString().slice(0, 10)}\n${row.context.slice(0, 160)}\n${quoteOf(evidence, queryTerms, 300, row.start_at)}`.slice(0, JUDGE_CHARS).toWellFormed();
+    })).catch((error: unknown) => { console.warn(`${new Date().toISOString()} judge: ${error instanceof Error ? error.message : String(error)}`); return undefined; }) : undefined;
+    if (scores) {
+      for (const [index, score] of scores.entries()) relevance.set(head[index]!.id, score);
+      const reordered = head.map((each, index) => ({ each, prior: index + 1, score: scores[index]! })).sort((a, b) => b.score - a.score)
+        .map((entry, rank) => ({ ...entry, fused: JUDGE_PRIOR / (RRF_K + entry.prior) + 1 / (RRF_K + rank + 1) }))
+        .sort((a, b) => b.fused - a.fused || a.prior - b.prior);
+      order = [...reordered.map(entry => entry.each), ...order.slice(JUDGE_TOP)];
+    }
 
-  const sets = Object.fromEntries(Object.entries(channels).map(([name, list]) => [name, new Set(list.map(each => standsFor.get(each.item)?.item ?? each.item))]));
-  // from/to already chose the candidates (by the item's date or its record's), so only the query's own dates rank here
-  const shown = order.filter(each => details.has(each.id)).map(each => details.get(each.id)!);
-  const strengths = new Map<number, Result["strength"]>();
-  for (const row of shown) {
-    const text = fold(`${row.title} ${row.who} ${row.context} ${body.get(row.item_id) ?? row.text} ${(talk.get(row.item_id) ?? []).map(line => line.body).join(" ")}`);
-    const contains = (word: string) => containsTerm(text, word) || [...(person ?? []), ...named].some(each => queryWords([each.name, ...each.aliases, each.relationship ?? ""].join(" ")).includes(word) && fold(row.who).includes(fold(each.name)));
-    const covered = anchors.every(contains);
-    const exact = tokens.includes(row.item_id) || (contentWords.length > 0 && contentWords.every(contains));
-    strengths.set(row.id, strengthOf(relevance.get(row.id), matchesDate(date, row.at, text) || dated.has(row.item_id), exact, covered));
-  }
-  const strong = (row: HitRow) => strengths.get(row.id)!;
-  shown.sort((a, b) => Number(strong(b) === "strong") - Number(strong(a) === "strong"));
-  const entries = await groupHits(pool, shown, talk, limit, input, includeCodes);
-  const results = await renderHits(pool, entries, words, row => {
-    const record = body.get(best.get(row.item_id)?.record ?? "");
-    return {
-      text: body.get(row.item_id) ?? row.text, strength: strong(row),
-      ...(row.context ? { context: row.context } : {}), ...(record ? { record: recordLine(record) } : {}),
-      why: Object.keys(sets).filter(name => sets[name]!.has(row.item_id)).join(" · "),
-    };
-  });
-  const outsideHits = await outsideOf(results, candidates, excluded, async items => {
-    const chunks = wideRanking!.order.filter(each => items.includes(each.item)).map(each => each.id);
+    const sets = Object.fromEntries(Object.entries(channels).map(([name, list]) => [name, new Set(list.map(each => standsFor.get(each.item)?.item ?? each.item))]));
+    // from/to already chose the candidates (by the item's date or its record's), so only the query's own dates rank here
+    const shown = order.filter(each => details.has(each.id)).map(each => details.get(each.id)!);
+    const strengths = new Map<number, Result["strength"]>();
+    for (const row of shown) {
+      const text = fold(`${row.title} ${row.who} ${row.context} ${body.get(row.item_id) ?? row.text} ${(talk.get(row.item_id) ?? []).map(line => line.body).join(" ")}`);
+      const contains = (word: string) => containsTerm(text, word) || [...(person ?? []), ...named].some(each => queryWords([each.name, ...each.aliases, each.relationship ?? ""].join(" ")).includes(word) && fold(row.who).includes(fold(each.name)));
+      const covered = anchors.every(contains);
+      const exact = tokens.includes(row.item_id) || (contentWords.length > 0 && contentWords.every(contains));
+      strengths.set(row.id, strengthOf(relevance.get(row.id), matchesDate(date, row.at, text) || dated.has(row.item_id), exact, covered));
+    }
+    const strong = (row: HitRow) => strengths.get(row.id)!;
+    shown.sort((a, b) => Number(strong(b) === "strong") - Number(strong(a) === "strong"));
+    const entries = await groupHits(pool, shown, talk, limit, input, includeCodes);
+    return renderHits(pool, entries, words, row => {
+      const record = body.get(best.get(row.item_id)?.record ?? "");
+      return {
+        text: body.get(row.item_id) ?? row.text, strength: strong(row),
+        ...(row.context ? { context: row.context } : {}), ...(record ? { record: recordLine(record) } : {}),
+        why: Object.keys(sets).filter(name => sets[name]!.has(row.item_id)).join(" · "),
+      };
+    });
+  };
+  const [results, outsideHits] = await Promise.all([resultsOf(), wideRanking ? outsideOf(pool, input, person, wideRanking.order.slice(0, limit).map(each => each.item), async items => {
+    const chunks = wideRanking.order.filter(each => items.includes(each.item)).map(each => each.id);
     const found = await hitRows(pool, chunks);
     const rows = chunks.flatMap(id => found.get(id) ?? []);
     const [talk, body] = await evidence(pool, rows, [], input, includeCodes);
     return renderHits(pool, await groupHits(pool, rows, talk, OUTSIDE, input, includeCodes), words, row => ({ text: body.get(row.item_id) ?? row.text, strength: "weak", why: "" }));
-  });
+  }) : []]);
   return {
     results, ...(!results.some(row => row.strength === "strong" || row.source === "omp") ? { nothing_strong: true as const } : {}), ...outsideField(outsideHits), ...resolved, ...(named.length ? { people: named.map(({ id, name }) => ({ id, name })) } : {}),
     ...(date ? { date: date.label } : {}), ms: Date.now() - started, channels: Object.fromEntries(Object.entries(channels).map(([name, list]) => [name, list.length])),

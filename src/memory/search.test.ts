@@ -268,6 +268,7 @@ describe.runIf(!!process.env.TEST_DATABASE_URL)("literal search and folded histo
       ('bill-paid','gmail','message','2026-01-01T13:00:00Z','Kiln power bill','Kiln power bill, due Jan 5','{}','fixture','event'),
       ('bill-later','gmail','message','2026-01-01T14:00:00Z','Kiln power bill','Kiln power bill, due Jan 20','{}','fixture','event'),
       ('bill-retracted','gmail','message','2026-01-01T17:00:00Z','Kiln power bill','Kiln power bill','{}','fixture','event'),
+      ('bill-marked','gmail','message','2026-01-01T11:00:00Z','Kiln power bill','Kiln power bill','{}','fixture','event'),
       ('kiln-notice','gmail','message','2026-01-01T15:00:00Z','Kiln power notice','Kiln power notice','{}','fixture','event'),
       ('booking-mail','gmail','message','2026-01-01T16:00:00Z','Kiln power visit','Kiln power visit booked','{}','fixture','event'),
       ('r-visit','record','record','2026-01-01T16:00:00Z','Kiln power visit','Kiln power visit, appointment','{"item":"booking-mail"}','fixture','event');
@@ -276,11 +277,13 @@ describe.runIf(!!process.env.TEST_DATABASE_URL)("literal search and folded histo
       ('rec:bill-paid','bill-paid','bill','2026-01-01T13:00:00Z','2026-01-05T06:00:00Z',null,'test',null),
       ('rec:bill-later','bill-later','bill','2026-01-01T14:00:00Z','2026-01-20T06:00:00Z',null,'test',null),
       ('r-visit','booking-mail','appointment','2026-01-01T16:00:00Z',null,'2026-01-11T15:00:00Z','test',null),
-      -- a due date a correction retracted dates nothing
-      ('rec:bill-retracted','bill-retracted','bill','2026-01-01T17:00:00Z','2026-01-10T06:00:00Z',null,'test','correction:9');
+      -- a due date a correction retracted, or on a record marked private, dates nothing
+      ('rec:bill-retracted','bill-retracted','bill','2026-01-01T17:00:00Z','2026-01-10T06:00:00Z',null,'test','correction:9'),
+      ('rec:bill-marked','bill-marked','bill','2026-01-01T11:00:00Z','2026-01-10T06:00:00Z',null,'test',null);
+      INSERT INTO memory.private(target,by) VALUES ('rec:bill-marked','test');
       INSERT INTO memory.chunks(item_id,part,start_at,end_at,heading,people,context,text,embed_hash,embedding)
       SELECT id,0,0,length(body),title,'','',body,'fixture',array_fill(0.01::real,ARRAY[1024])::halfvec
-      FROM memory.items WHERE id IN ('bill-due','bill-paid','bill-later','bill-retracted','kiln-notice','booking-mail','r-visit')`);
+      FROM memory.items WHERE id IN ('bill-due','bill-paid','bill-later','bill-retracted','bill-marked','kiln-notice','booking-mail','r-visit')`);
     fakeModels(vectors);
     try {
       const window = { from: "2026-01-09", to: "2026-01-12" };
@@ -292,16 +295,18 @@ describe.runIf(!!process.env.TEST_DATABASE_URL)("literal search and folded histo
       const outside = await search(pool, { query: "kiln power", exact: true, ...window, outside: true });
       expect(outside.outside_filters?.map(({ id, excluded_by }) => ({ id, excluded_by }))).toEqual([
         { id: "bill-retracted", excluded_by: ["from"] }, { id: "kiln-notice", excluded_by: ["from"] }, { id: "bill-later", excluded_by: ["from", "to"] }, { id: "bill-paid", excluded_by: ["from"] },
+        { id: "bill-marked", excluded_by: ["from"] },
       ]);
       // a query naming the day ranks and judges the booking by its appointment, not by when it was mailed
       const named = await search(pool, { query: "kiln power visit January 11", judge: false }, new Date("2026-01-08T12:00:00Z"));
       expect(named.results[0]).toMatchObject({ id: "booking-mail", strength: "strong" });
       expect(named.results[0]!.why).toContain("date");
       const due = strengths(await search(pool, { query: "kiln power bill January 10", judge: false }, new Date("2026-01-08T12:00:00Z")));
-      expect(due).toMatchObject({ "bill-due": "strong", "bill-retracted": "weak" });
+      expect(due).toMatchObject({ "bill-due": "strong", "bill-retracted": "weak", "bill-marked": "weak" });
     } finally {
       restoreFetch();
-      await pool.query("DELETE FROM memory.items WHERE id IN ('bill-due','bill-paid','bill-later','bill-retracted','kiln-notice','booking-mail','r-visit')");
+      await pool.query("DELETE FROM memory.private WHERE target = 'rec:bill-marked'");
+      await pool.query("DELETE FROM memory.items WHERE id IN ('bill-due','bill-paid','bill-later','bill-retracted','bill-marked','kiln-notice','booking-mail','r-visit')");
     }
   });
 
