@@ -51,7 +51,7 @@ create table if not exists brain.cursors (
 	updated_at timestamptz not null default now()
 );
 
--- The model and thinking level of a role (reading, cards, extraction, curator); a role without a row uses the seed in models.ts.
+-- The model and thinking level of a role (reading, cards, extraction); a role without a row uses the seed in models.ts.
 create table if not exists brain.model_roles (
 	role text primary key,
 	model text,
@@ -186,6 +186,23 @@ create table if not exists memory.extracted (
 	state text not null, -- read | skipped | context (imported with its records)
 	at timestamptz not null default now()
 );
+
+-- Retired: notes a consolidation pass wrote over chats, sessions and texts. Audited stale and noisy, they gave way to
+-- search over the record itself. Nothing in nbrain reads or writes the table, but Dross's brain screen counts its rows,
+-- so a fresh install still creates it.
+create table if not exists memory.notes (
+	id bigserial primary key,
+	kind text not null,
+	subject text not null,
+	text text not null,
+	at timestamptz not null,
+	until timestamptz,
+	sources text[] not null default '{}',
+	by text not null,
+	replaced_by bigint references memory.notes(id),
+	created_at timestamptz not null default now()
+);
+alter table memory.notes add column if not exists kept_from bigint references memory.notes(id);
 
 -- What the owner marked private (the `private` tool): an item id, or a whole thread as thread:<source>:<thread>. Search,
 -- the library and every derived layer leave it out; a life-scope search asking for private finds it. Deleting the row
@@ -538,9 +555,9 @@ revoke execute on function memory.session_parts_containing(text) from public;
 -- memory-mcp's writer role, when it exists (`nbrain init` creates it with its password; memory_reader, the read-only role
 -- memory_ro logs in through, is created and granted by records.ts prepareReader): memory_writer may INSERT a capture
 -- (brain.events) and mark and unmark private, so save and the other writes can never reach anything else. An install
--- that granted it inserts on memory.items/chunks for the retired remember tool, or a card's status columns for the
--- retired library_mark, has them taken back here. It is never a member of memory_reader (that would let it read every
--- table); an install that made it one has that taken back here too.
+-- that granted it inserts on memory.items/chunks for the retired remember tool, on memory.corrections for the retired
+-- correct tool, or a card's status columns for the retired library_mark, has them taken back here. It is never a member
+-- of memory_reader (that would let it read every table); an install that made it one has that taken back here too.
 do $$ begin
 	if exists (select from pg_roles where rolname = 'memory_writer') then
 		grant usage on schema memory, brain to memory_writer;
@@ -553,6 +570,10 @@ do $$ begin
 		grant execute on function memory.chat_thread(text,text) to memory_writer;
 		if exists (select from information_schema.column_privileges where grantee = 'memory_writer' and table_schema = 'memory' and table_name = 'cards') then
 			revoke select (id), update (status, status_note, status_by, status_at, updated_at) on memory.cards from memory_writer;
+		end if;
+		if to_regclass('memory.corrections') is not null then
+			revoke insert on memory.corrections from memory_writer;
+			revoke usage on sequence memory.corrections_id_seq from memory_writer;
 		end if;
 		if exists (select from pg_auth_members m join pg_roles r on r.oid = m.roleid join pg_roles w on w.oid = m.member
 				where r.rolname = 'memory_reader' and w.rolname = 'memory_writer') then
