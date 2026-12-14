@@ -219,9 +219,49 @@ describe.runIf(!!process.env.TEST_DATABASE_URL)("literal search and folded histo
       const ranked = await search(pool, { query: "kiln power", judge: false, ...window });
       expect(Object.fromEntries(ranked.results.map(hit => [hit.id, hit.strength]))).toEqual({ "bill-due": "strong", "booking-mail": "strong" });
       expect((await search(pool, { query: "kiln power", exact: true, from: "2026-01-02" })).results.map(hit => hit.id)).toEqual(["booking-mail", "r-visit", "bill-later", "bill-paid", "bill-due"]);
+      // a bill mailed before the window and due after it fails both bounds
+      const outside = await search(pool, { query: "kiln power", exact: true, ...window, outside: true });
+      expect(outside.outside_filters?.map(({ id, excluded_by }) => ({ id, excluded_by }))).toEqual([
+        { id: "kiln-notice", excluded_by: ["from"] }, { id: "bill-later", excluded_by: ["from", "to"] }, { id: "bill-paid", excluded_by: ["from"] },
+      ]);
     } finally {
       restoreFetch();
       await pool.query("DELETE FROM memory.items WHERE id IN ('bill-due','bill-paid','bill-later','kiln-notice','booking-mail','r-visit')");
+    }
+  });
+
+  it("bug: a caller's filters hid the answer with no sign of it; outside_filters lists what each filter left out", async () => {
+    const filters = { person: "Casey Example", source: ["note"], from: "2026-01-02", to: "2026-01-02" };
+    const exact = await search(pool, { query: "cerulean hinge", exact: true, ...filters, outside: true });
+    expect(exact.results.map(hit => hit.id)).toEqual(["phrase-new"]);
+    expect(exact.outside_filters?.map(({ id, excluded_by }) => ({ id, excluded_by }))).toEqual([
+      { id: "window", excluded_by: ["to"] },
+      { id: "wrong-source", excluded_by: ["person", "source"] },
+      { id: "text-two", excluded_by: ["source"] },
+      { id: "phrase-old", excluded_by: ["person", "from"] },
+    ]);
+    expect(exact.outside_filters![0]).toMatchObject({ source: "note", title: "note", quote: expect.stringContaining("FIRST cerulean hinge") });
+    expect((await search(pool, { query: "cerulean hinge", exact: true, ...filters })).outside_filters).toBeUndefined();
+    expect((await search(pool, { query: "cerulean hinge", exact: true, outside: true })).outside_filters).toBeUndefined();
+    const nobody = await search(pool, { query: "cerulean hinge", exact: true, person: "Nobody Here", outside: true });
+    expect(nobody).toMatchObject({ results: [], nothing_strong: true });
+    expect(nobody.outside_filters?.map(hit => hit.excluded_by)).toEqual([["person"], ["person"], ["person"], ["person"], ["person"]]);
+
+    const asked: string[] = [];
+    fakeModels(call => {
+      if (call.model !== "@cf/cloudflare/clef") return vectors(call);
+      asked.push(call.body.state!.query);
+      return clef(Object.fromEntries(Object.keys(call.body.state!.results).map(n => [`r${n}`, 0.9])));
+    });
+    try {
+      const ranked = await search(pool, { query: "cerulean hinge", source: ["note"], limit: 30, outside: true });
+      expect(asked).toHaveLength(1);
+      const shown = new Set(ranked.results.map(hit => hit.id));
+      expect(ranked.results.every(hit => hit.source === "note")).toBe(true);
+      expect(ranked.outside_filters?.map(hit => hit.id)).toContain("wrong-source");
+      expect(ranked.outside_filters!.every(hit => !shown.has(hit.id) && hit.source !== "note" && hit.excluded_by.join() === "source")).toBe(true);
+    } finally {
+      restoreFetch();
     }
   });
   afterAll(async () => { await pool?.end(); });

@@ -26,16 +26,23 @@ import { type Reach, reachSql } from "../mcp/types.js";
  *  `trace` returns each stage's items (the eval, src/eval/recall.ts, says where a miss was lost). `private` lets in what
  *  the owner marked private (memory.private), left out otherwise. `cards`: only items with a library card that matches
  *  (memory.cards; project matches any of the card's projects). `exact`: the query word for word (case-insensitive) in an
- *  item's text or title, newest first, every match strong. `reach`: only what a token that does not read every item may
- *  read (mcp/types.ts); `source` narrows within it. */
-export interface SearchInput { query: string; person?: string; source?: string[]; reach?: Reach; from?: string; to?: string; limit?: number; judge?: boolean; trace?: boolean; private?: boolean; exact?: boolean; cards?: { kind?: string; status?: string; project?: string } }
+ *  item's text, title, sender or recipients, newest first, every match strong. `reach`: only what a token that does not
+ *  read every item may read (mcp/types.ts); `source` narrows within it. `outside`: also search without person, source and
+ *  from/to, and report what they left out (`outside_filters`); memory-mcp's search sets it, since an agent's filters are
+ *  guesses about where the answer is. */
+export interface SearchInput { query: string; person?: string; source?: string[]; reach?: Reach; from?: string; to?: string; limit?: number; judge?: boolean; trace?: boolean; private?: boolean; exact?: boolean; outside?: boolean; cards?: { kind?: string; status?: string; project?: string } }
 /** `record`: what a record read from the item (type, when, status, ref), which search found it by. `strength`: strong when
  *  the judge says it answers the query, weak when it only shares words or meaning. `folded`: the
  *  look-alikes folded into it (one order's mails, one thread's messages), oldest first, so the sequence that makes one
  *  value current survives the fold; `more` is their count. */
 export interface Result { id: string; chunk: string; title: string; url?: string; date: string; who: string; source: string; kind: string; context?: string; record?: string; quote: string; strength: "strong" | "weak"; more?: number; folded?: { id: string; date: string; title: string }[]; why: string }
-/** `results` (with id, title, url) is also the shape ChatGPT's deep research reads. `nothing_strong`: no result is strong. */
-export interface SearchResult { results: Result[]; nothing_strong?: true; person?: { id: string; name: string; close?: true }[]; people?: { id: string; name: string }[]; date?: string; ms: number; channels: Record<string, number>; trace?: { channels: Record<string, string[]>; fused: string[] } }
+/** A caller's filter, by its input name. */
+type Filter = "person" | "source" | "from" | "to";
+/** A hit the caller's filters left out, with each filter that left it out. */
+export interface OutsideHit { id: string; title: string; source: string; date: string; who: string; quote: string; excluded_by: Filter[] }
+/** `results` (with id, title, url) is also the shape ChatGPT's deep research reads. `nothing_strong`: no result is strong.
+ *  `outside_filters`: with `outside`, up to OUTSIDE hits the filters left out, best first. */
+export interface SearchResult { results: Result[]; nothing_strong?: true; outside_filters?: OutsideHit[]; person?: { id: string; name: string; close?: true }[]; people?: { id: string; name: string }[]; date?: string; ms: number; channels: Record<string, number>; trace?: { channels: Record<string, string[]>; fused: string[] } }
 
 const RRF_K = 60;
 const CHANNEL_TOP = 100;
@@ -57,6 +64,8 @@ const TEXT_CHARS = 300;
 /** Texts of one thread whose conversations come within an hour of each other show as one, filled in up to JOINED_LINES. */
 const JOIN_MS = 3600_000;
 const JOINED_LINES = 16;
+/** How many hits the caller's filters left out search reports beside its results. */
+const OUTSIDE = 5;
 /** The owner's name as a SQL string literal, for "who" columns of the owner's own messages. */
 const OWNER_SQL = `'${OWNER.name.replaceAll("'", "''")}'`;
 const SOURCE_WORDS: [RegExp, string[]][] = [
@@ -284,7 +293,58 @@ export async function judge(query: string, documents: readonly string[]): Promis
   });
 }
 
+/** The filtered search and, side by side, the same search without the caller's person, source and from/to (reach,
+ *  private, exact and limit kept; no judge), whose hits the filters left out come back as `outside_filters`. On the
+ *  owner's traced searches, dropping the filters found 8 answers they had hidden and lost 8 others, so both are kept. */
+async function withOutside(pool: Pool, input: SearchInput, now: Date): Promise<SearchResult> {
+  const started = Date.now();
+  const [result, wide, person] = await Promise.all([
+    search(pool, { ...input, outside: false }, now),
+    search(pool, { ...input, person: undefined, source: undefined, from: undefined, to: undefined, judge: false, trace: false, outside: false }, now),
+    input.person?.trim() ? resolvePerson(pool, input.person) : undefined,
+  ]);
+  const shown = new Set(result.results.flatMap(hit => [hit.id, ...(hit.folded ?? []).map(each => each.id)]));
+  const fresh = wide.results.filter(hit => !shown.has(hit.id));
+  const excluded = await excludedBy(pool, input, person, fresh.map(hit => hit.id));
+  const outside = fresh.flatMap(({ id, title, source, date, who, quote }) => {
+    const by = excluded.get(id) ?? [];
+    return by.length ? [{ id, title, source, date, who, quote, excluded_by: by }] : [];
+  }).slice(0, OUTSIDE);
+  return { ...result, ...(outside.length ? { outside_filters: outside } : {}), ms: Date.now() - started };
+}
+
+/** Which of the caller's filters each item fails. A record's dates count for from/to as they do in search. */
+async function excludedBy(pool: Pool, input: SearchInput, person: Person[] | undefined, ids: string[]): Promise<Map<string, Filter[]>> {
+  if (ids.length === 0) return new Map();
+  const sql = new Sql();
+  const items = sql.add(ids);
+  const from = input.from ? sql.add(bound(input.from, false)) : undefined;
+  const to = input.to ? sql.add(bound(input.to, true)) : undefined;
+  const dated = (...tests: (string | false | undefined)[]) => {
+    const kept = tests.filter(Boolean);
+    return kept.length ? `EXISTS (SELECT 1 FROM unnest(x.dates) d WHERE ${kept.join(" AND ")})` : "true";
+  };
+  const { rows } = await pool.query<{ id: string; person: boolean; source: boolean; after: boolean; before: boolean; inside: boolean }>(
+    `SELECT i.id, coalesce(${person ? personSql("i", person, value => sql.add(value)) : "true"}, false) AS person,
+       coalesce(${input.source?.length ? `i.source = ANY(${sql.add(input.source)})` : "true"}, false) AS source,
+       ${dated(from && `d >= ${from}`)} AS after, ${dated(to && `d < ${to}`)} AS before, ${dated(from && `d >= ${from}`, to && `d < ${to}`)} AS inside
+     FROM memory.items i CROSS JOIN LATERAL (SELECT ARRAY[i.at] || ARRAY(SELECT d FROM memory.records r CROSS JOIN LATERAL unnest(ARRAY[r.due_at, r.start_at]) d
+       WHERE (r.id = i.id OR r.item_id = i.id) AND d IS NOT NULL) AS dates) x
+     WHERE i.id = ANY(${items})`, sql.params);
+  return new Map(rows.map(row => {
+    // one date before the window and another after it (a bill mailed before, due after) fails both bounds at once
+    const straddles = row.after && row.before && !row.inside;
+    const by: Filter[] = [];
+    if (!row.person) by.push("person");
+    if (!row.source) by.push("source");
+    if (!row.after || straddles) by.push("from");
+    if (!row.before || straddles) by.push("to");
+    return [row.id, by];
+  }));
+}
+
 export async function search(pool: Pool, input: SearchInput, now = new Date()): Promise<SearchResult> {
+  if (input.outside && (input.person?.trim() || input.source?.length || input.from || input.to)) return withOutside(pool, input, now);
   const started = Date.now();
   if (input.exact && !input.query.trim()) return { results: [], nothing_strong: true, ms: Date.now() - started, channels: { exact: 0 } };
   const limit = Math.min(30, Math.max(1, Math.round(input.limit ?? 10)));
