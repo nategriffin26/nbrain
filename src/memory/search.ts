@@ -215,14 +215,18 @@ function bound(value: string, end: boolean): Date {
   return end && /^\d{4}-\d{2}-\d{2}$/.test(value.trim()) ? new Date(date.getFullYear(), date.getMonth(), date.getDate() + 1) : date;
 }
 
-/** The items a current record dates in any of `ranges` (a bill due, an appointment): the item it was read from and the
- *  record's own item, so a bill mailed before a window but due in it counts as in it. Read first and passed to the search
- *  as a list: as a subquery ORed into the window, it kept the date test off its index (a vector search took 3.4 s, not 0.1). */
-async function recordDated(pool: Pool, ranges: readonly (readonly [Date | undefined, Date | undefined])[], privateItems?: boolean): Promise<string[]> {
+/** The items dated in any of `ranges` by something other than when they were sent: a current record's due or start date
+ *  (a bill, an appointment) dates the item it was read from and the record's own item, so a bill mailed before a window
+ *  but due in it counts as in it; and a bookmark, dated by its post, counts by when it was bookmarked too. Read first and
+ *  passed to the search as a list: as a subquery ORed into the window, it kept the date test off its index (a vector
+ *  search took 3.4 s, not 0.1). */
+async function windowDated(pool: Pool, ranges: readonly (readonly [Date | undefined, Date | undefined])[], privateItems?: boolean): Promise<string[]> {
   const sql = new Sql();
   const within = (column: string) => ranges.map(([from, to]) => `(${[from && `${column} >= ${sql.add(from)}`, to && `${column} < ${sql.add(to)}`].filter(Boolean).join(" AND ")})`);
   const { rows } = await pool.query<{ id: string }>(`SELECT DISTINCT unnest(ARRAY[r.id, r.item_id]) AS id FROM memory.records r
-    WHERE (${[...within("r.due_at"), ...within("r.start_at")].join(" OR ")}) AND ${datingRecord("r", privateItems)}`, sql.params);
+    WHERE (${[...within("r.due_at"), ...within("r.start_at")].join(" OR ")}) AND ${datingRecord("r", privateItems)}
+    UNION SELECT i.id FROM memory.items i
+    WHERE i.source = 'x' AND i.meta ? 'bookmark_found_at' AND (${within("(i.meta->>'bookmark_found_at')::timestamptz").join(" OR ")})`, sql.params);
   return rows.map(row => row.id);
 }
 
@@ -434,7 +438,7 @@ export async function search(pool: Pool, input: SearchInput, now = new Date()): 
   const [person, unseen, windowed] = await Promise.all([
     input.person?.trim() ? resolvePerson(pool, input.person) : undefined,
     unseenIds(pool, input.private),
-    from || to ? recordDated(pool, [[from, to]], input.private) : [],
+    from || to ? windowDated(pool, [[from, to]], input.private) : [],
   ]);
   const shows: Shows = { codes: includeCodes, unseen };
   const resolved = person ? { person: person.map(({ id, name, close }) => ({ id, name, ...(close ? { close } : {}) })) } : {};
@@ -477,7 +481,7 @@ export async function search(pool: Pool, input: SearchInput, now = new Date()): 
 
   const date = dateMention(input.query, now);
   // a bill due or an appointment in the days the query names is dated in them, as from/to read it
-  const dated = new Set(date ? await recordDated(pool, date.ranges, input.private) : []);
+  const dated = new Set(date ? await windowDated(pool, date.ranges, input.private) : []);
   const queryTerms = queryWords(input.query);
   const words = date ? queryWords(date.spans.reduce((rest, span) => rest.replace(span, " "), input.query)) : queryTerms;
   // the unfiltered pass looks for the people and sources the query names, as a search without filters does

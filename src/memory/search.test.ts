@@ -310,6 +310,18 @@ describe.runIf(!!process.env.TEST_DATABASE_URL)("literal search and folded histo
     }
   });
 
+  it("bug: a bookmark dated by its post fell outside the window it was bookmarked in", async () => {
+    await pool.query(`INSERT INTO memory.items(id,source,kind,at,title,body,meta,hash,origin) VALUES
+      ('x:found-in','x','post','2025-12-01T12:00:00Z','Lantern glaze post','Lantern glaze post','{"bookmark_found_at":"2026-01-10T15:00:00Z"}','fixture','event'),
+      ('x:found-before','x','post','2025-12-01T13:00:00Z','Lantern glaze thread','Lantern glaze thread','{"bookmark_found_at":"2026-01-02T15:00:00Z"}','fixture','event')`);
+    try {
+      expect((await search(pool, { query: "lantern glaze", exact: true, source: ["x"], from: "2026-01-09", to: "2026-01-12" })).results.map(hit => hit.id)).toEqual(["x:found-in"]);
+      expect((await search(pool, { query: "lantern glaze", exact: true, source: ["x"], to: "2025-12-02" })).results.map(hit => hit.id)).toEqual(["x:found-before", "x:found-in"]);
+    } finally {
+      await pool.query("DELETE FROM memory.items WHERE id IN ('x:found-in','x:found-before')");
+    }
+  });
+
   it("bug: a caller's filters hid the answer with no sign of it; outside_filters lists what each filter left out", async () => {
     const filters = { person: "Casey Example", source: ["note"], from: "2026-01-02", to: "2026-01-02" };
     const exact = await search(pool, { query: "cerulean hinge", exact: true, ...filters, outside: true });
