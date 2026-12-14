@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, open, readFile, readdir, unlink } from "node:fs/promises";
+import { mkdir, open, readFile, readdir, stat, unlink } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { zstdCompress, zstdDecompress } from "node:zlib";
@@ -93,18 +93,22 @@ export async function* archiveSessions(options: ArchiveOptions, isCurrent?: (sou
   }
 }
 
-/** Call after ingest with all catalog heads, without a concurrent catalog writer. */
+/** Call after ingest with all catalog heads, without a concurrent catalog writer. A superseded version goes once its
+ *  bytes exactly prefix the latest verified version, without waiting for the session to idle. While a session changed
+ *  in the last day, only its versions written in that day are checked: its older divergent history (a busy Dross
+ *  thread holds over a thousand versions) is read once the session idles, not on every tick. */
 export async function pruneSupersededArchives(
   heads: ReadonlyArray<{ archivePath: string; changedAt: Date }>,
   now: Date = new Date(),
 ): Promise<{ pruned: number; bytes: number }> {
   const latestPaths = new Set(heads.map(head => resolve(head.archivePath)));
   const versionName = /^(.+)\.([a-f0-9]{64})(?:\.[a-f0-9-]+)?\.jsonl\.zst$/;
-  const cutoff = now.getTime() - 24 * 60 * 60 * 1000;
+  const dayAgo = now.getTime() - 24 * 60 * 60 * 1000;
   const counts = { pruned: 0, bytes: 0 };
   const versionsByHarness = new Map<string, Map<string, Array<{ path: string; digest: string }>>>();
   for (const head of heads) {
-    if (!Number.isFinite(head.changedAt.getTime()) || head.changedAt.getTime() > cutoff) continue;
+    if (!Number.isFinite(head.changedAt.getTime())) continue;
+    const active = head.changedAt.getTime() > dayAgo;
     const latestPath = resolve(head.archivePath);
     const latestName = versionName.exec(basename(latestPath));
     if (!latestName) continue;
@@ -129,6 +133,11 @@ export async function pruneSupersededArchives(
       }
     }
     for (const candidate of versionsBySession.get(latestName[1]!) ?? []) {
+      if (active) {
+        // archive files are written once, so their mtime is when the version was archived
+        const written = await stat(candidate.path).then(info => info.mtimeMs, () => undefined);
+        if (written === undefined || written <= dayAgo) continue;
+      }
       let latest: Buffer, older: Buffer, compressedBytes: number;
       try {
         // Re-read and hash immediately before each removal; a previous prefix verdict is never reused.

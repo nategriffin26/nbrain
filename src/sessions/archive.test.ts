@@ -231,7 +231,7 @@ describe("archiveSessions", () => {
 describe("pruneSupersededArchives", () => {
   const now = new Date("2026-11-03T00:00:00Z");
 
-  it("removes only verified append-only predecessors after a full idle day", async () => {
+  it("removes verified append-only predecessors as soon as they are superseded", async () => {
     const { options, sourcePath } = await fixture();
     const [first] = await collect(options);
     const firstBytes = (await stat(first!.archivePath)).size;
@@ -240,12 +240,24 @@ describe("pruneSupersededArchives", () => {
     const secondBytes = (await stat(second!.archivePath)).size;
     await appendFile(sourcePath, line(prompt("third", "Third request")));
     const [latest] = await collect(options);
-    expect(await pruneSupersededArchives([{ archivePath: latest!.archivePath, changedAt: new Date(now.getTime() - 86400000 + 1) }], now)).toEqual({ pruned: 0, bytes: 0 });
-    expect(await pruneSupersededArchives([{ archivePath: latest!.archivePath, changedAt: new Date(now.getTime() - 86400000) }], now)).toEqual({ pruned: 2, bytes: firstBytes + secondBytes });
+    const written = new Date(now.getTime() - 60_000);
+    for (const each of [first!, second!]) await utimes(each.archivePath, written, written);
+    expect(await pruneSupersededArchives([{ archivePath: latest!.archivePath, changedAt: now }], now)).toEqual({ pruned: 2, bytes: firstBytes + secondBytes });
     await expect(stat(first!.archivePath)).rejects.toMatchObject({ code: "ENOENT" });
     await expect(stat(second!.archivePath)).rejects.toMatchObject({ code: "ENOENT" });
     expect((await readArchivedSession(latest!.archivePath, "omp", sourcePath)).parts).toHaveLength(3);
     expect(await readFile(sourcePath, "utf8")).toContain("Third request");
+  });
+
+  it("checks an active session's versions from before the last day only once it idles", async () => {
+    const { options, sourcePath } = await fixture();
+    const [first] = await collect(options);
+    await appendFile(sourcePath, line(prompt("second", "Second request")));
+    const [latest] = await collect(options);
+    const old = new Date(now.getTime() - 86400000 - 60_000);
+    await utimes(first!.archivePath, old, old);
+    expect(await pruneSupersededArchives([{ archivePath: latest!.archivePath, changedAt: now }], now)).toEqual({ pruned: 0, bytes: 0 });
+    expect(await pruneSupersededArchives([{ archivePath: latest!.archivePath, changedAt: new Date(now.getTime() - 86400000) }], now)).toMatchObject({ pruned: 1 });
   });
 
   it("keeps divergent and rewritten histories even when they are smaller than the latest", async () => {
