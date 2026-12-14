@@ -377,3 +377,31 @@ describe("SKIP_BOTS in the Rakazo thread source", () => {
     } finally { vi.unstubAllEnvs(); vi.resetModules(); }
   });
 });
+
+describe("Rakazo thread archives", () => {
+  /** A Rakazo database with one thread whose counters move as its messages arrive. */
+  const rakazo = (counters: Record<string, number>, messages: Record<string, unknown>[]) => {
+    const query = async (sql: string) => {
+      if (sql.includes("to_regclass")) return { rows: [{ present: true }] };
+      if (sql.includes("FROM public.threads t LEFT JOIN public.bots")) return { rows: [{ id: "t", bot: "Dross" }] };
+      if (sql.includes("AS fingerprint")) return { rows: [{ fingerprint: JSON.stringify([counters, messages.length]) }] };
+      if (sql.includes("row_to_json(t) AS row")) return { rows: [{ row: { id: "t", botId: "b", createdAt: at, ...counters } }] };
+      if (sql.includes("row_to_json(m) AS row")) return { rows: messages.map(row => ({ row })) };
+      return { rows: [] };
+    };
+    return { query, connect: async () => ({ query, release: () => undefined }) };
+  };
+  const exported = async (pool: unknown) => {
+    for await (const source of discoverSessionSources({ drossPool: pool as never })) return (await source.read()).raw;
+    throw new Error("no thread");
+  };
+  const message = (id: string) => ({ id, threadId: "t", role: "user", trigger: "user", createdAt: at, blocks: [{ kind: "text", text: id }] });
+
+  it("bug: each version of a busy thread began with its changed counters, so none was a prefix of a later one and none was pruned; an earlier version now prefixes the later", async () => {
+    const before = await exported(rakazo({ nextEventSeq: 5, nextMessageSeq: 3, unread: 1 }, [message("a"), message("b")]));
+    const after = await exported(rakazo({ nextEventSeq: 9, nextMessageSeq: 4, unread: 0 }, [message("a"), message("b"), message("c")]));
+    expect(after.length).toBeGreaterThan(before.length);
+    expect(after.subarray(0, before.length).equals(before)).toBe(true);
+    expect(parseSession(after, "dross", "rakazo:threads/t")).toMatchObject({ id: "dr:t", started: at });
+  });
+});
