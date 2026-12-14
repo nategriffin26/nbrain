@@ -704,12 +704,16 @@ function phoneDigits(query: string): string | undefined {
 
 /** Exact search reads the item, not its derived chunks or a model's interpretation of the query: its text, title,
  *  sender and recipients (memory.items_containing, which reaches their indexes through a reader's row security),
- *  newest first. */
+ *  newest first. The match runs once, in its own CTE: as `i.id IN (SELECT memory.items_containing(...))` the planner
+ *  could put the call on the inner side of a nested loop and run it (~1 s) again for every item a source or date
+ *  filter left, so exact + source x + a December window passed the 15 s statement timeout. */
 async function exactRows(pool: Pool, query: string, { sql, where }: Scope): Promise<HitRow[]> {
   const local = new Sql();
   local.params.push(...sql.params);
-  const { rows } = await pool.query<HitRow>(`WITH matches AS MATERIALIZED (
-      SELECT i.* FROM memory.items i WHERE i.id IN (SELECT memory.items_containing(${local.add(query)}, ${local.add(phoneDigits(query) ?? query)})) AND ${where}
+  const { rows } = await pool.query<HitRow>(`WITH hits AS MATERIALIZED (
+      SELECT id FROM memory.items_containing(${local.add(query)}, ${local.add(phoneDigits(query) ?? query)}) id
+    ), matches AS MATERIALIZED (
+      SELECT i.* FROM memory.items i WHERE i.id IN (SELECT id FROM hits) AND ${where}
       ORDER BY i.at DESC, i.id LIMIT ${CHANNEL_TOP}
     )
     SELECT 0 AS id, i.id AS item_id, 0 AS part, 0 AS start_at, i.body AS text, '' AS context,

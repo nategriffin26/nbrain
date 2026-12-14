@@ -328,6 +328,30 @@ describe.runIf(!!process.env.TEST_DATABASE_URL)("literal search and folded histo
     }
   });
 
+  it("bug: exact search with a source and from filter ran the match once per item the filters left and timed out", async () => {
+    // 40 posts in the window, a bookmark found in it, and one post that matches: the plan that timed out live
+    await pool.query(`INSERT INTO memory.items(id,source,kind,at,title,body,meta,hash,origin)
+      SELECT 'x:post-' || n, 'x', 'post', '2026-02-01T12:00:00Z'::timestamptz + n * interval '1 hour', '', 'harbor post ' || n, '{}', 'fixture', 'event' FROM generate_series(1, 40) n
+      UNION ALL VALUES ('x:monitor', 'x', 'post', '2026-01-20T12:00:00Z'::timestamptz, '', 'A terminal activity monitor', '{"bookmark_found_at":"2026-02-03T15:00:00Z"}'::jsonb, 'fixture', 'event')`);
+    // One connection in one transaction, so pg_stat_xact_user_functions counts this search's calls. Live, the planner
+    // estimated two items past the filters and semi-joined the match by nested loop, calling it once per item; with
+    // hash joins, merge joins, hash aggregates and sorts off, this small database gets that plan too.
+    const client = new pg.Client({ connectionString: url });
+    await client.connect();
+    try {
+      await client.query("BEGIN");
+      await client.query("SET LOCAL track_functions = 'pl'; SET LOCAL enable_hashjoin = off; SET LOCAL enable_mergejoin = off; SET LOCAL enable_hashagg = off; SET LOCAL enable_sort = off");
+      const found = await search(client as unknown as pg.Pool, { query: "activity monitor", source: ["x"], from: "2026-02-01", exact: true });
+      expect(found.results.map(hit => hit.id)).toEqual(["x:monitor"]);
+      const { rows } = await client.query("SELECT calls FROM pg_stat_xact_user_functions WHERE schemaname = 'memory' AND funcname = 'items_containing'");
+      expect(rows).toEqual([{ calls: "1" }]);
+    } finally {
+      await client.query("ROLLBACK");
+      await client.end();
+      await pool.query("DELETE FROM memory.items WHERE source = 'x' AND (id LIKE 'x:post-%' OR id = 'x:monitor')");
+    }
+  });
+
   it("bug: a caller's filters hid the answer with no sign of it; outside_filters lists what each filter left out", async () => {
     const filters = { person: "Casey Example", source: ["note"], from: "2026-01-02", to: "2026-01-02" };
     const exact = await search(pool, { query: "cerulean hinge", exact: true, ...filters, outside: true });
