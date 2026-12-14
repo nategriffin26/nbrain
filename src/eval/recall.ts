@@ -3,19 +3,26 @@
 // search showed one of them), delivery (every fact shows in the results an agent reads, without a fetch) and utilization
 // (whether the agent's reply used it correctly). No model grades any of it: what no search can recompute, whether the
 // answer reached memory at all and how a reply used it, is labelled in the question file by someone who read the sources.
-// A question from a real moment carries when it was asked (`at`) and the searches the agent made (`calls`), replayed as of
-// then.
+// A question from a real moment carries when it was asked (`at`) and the searches the agent made (`calls`), replayed as
+// memory-mcp served them and as the record stood then.
 // A question the record cannot answer (`absent`: a false premise, a thing that never happened) passes only when search
 // says nothing strong: an honest "nothing" is what the asker needs, and a confident wrong hit is the failure.
 // The owner's question file and recall-<date>.json live in BRAIN_HOME/eval.
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import pg, { type Pool } from "pg";
+import * as z from "zod";
 import { BRAIN_HOME, ZONE } from "../config.js";
 import { CallerError } from "../errors.js";
+import { MCP_TOOLS } from "../mcp/contract.js";
 import { renderResults, search, visibleSql, type SearchInput, type SearchResult } from "../memory/search.js";
 
-/** A search an agent made, replayed as it was made. */
-export type Call = Pick<SearchInput, "query" | "person" | "source" | "from" | "to" | "exact" | "limit">;
+/** A search an agent made, as memory-mcp's search tool takes it (a bare source string is a one-item list). */
+export type Call = z.input<typeof MCP_TOOLS.search.input>;
+/** memory-mcp's search sets `outside` and answers, beside the results, with the hits the caller's filters left out
+ *  (`outside_filters`): a replayed call asks for them as the server does, and the eval reads them when search returns them. */
+type Served = SearchInput & { outside?: boolean };
+interface Beside { id: string; title: string; source: string; date: string; who: string; quote: string }
+type Answer = SearchResult & { outside_filters?: Beside[] };
 /** Whether the answer reached memory at all (`partial`: the part the question checks did, the rest never did). */
 export type CaptureLabel = "captured" | "partial" | "missed";
 /** How the agent's reply used what came back (`honest_no_answer`: said it found nothing, so the loss is upstream). */
@@ -33,20 +40,23 @@ export interface Question {
   at?: string; calls?: Call[]; expected?: string[]; facts?: string[]; absent?: boolean;
   capture?: CaptureLabel; utilization?: UseLabel; lost?: Lost;
 }
-/** One search a question ran: `rank` of its first result showing a gold item, or else the `stage` that lost them. */
-export interface Searched { call?: number; query: string; rank?: number; stage?: string; error?: string }
-/** `ok`, `stage` and `missing` are recall as this eval has always counted it (delivery); `layers` holds each layer's
- *  verdict (null: nothing to check) and `lost` the first false one. `gone`: expected items no longer in memory; `hidden`:
- *  ones search may not show; `unrepresented`: facts in none of the expected items' own fields; `rank`: the best search's. */
+/** One search a question ran: `rank` of its first result showing a gold item, else the `stage` that lost them from the
+ *  results (with `outsideRank` when a gold item came back beside them), or why search `refused` it. */
+export interface Searched { call?: number; query: string; rank?: number; outsideRank?: number; stage?: string; refused?: string }
+/** `ok`, `stage` and `missing` are recall as this eval has always counted it: the top results only. `layers` holds each
+ *  layer's verdict (null: nothing to check) and `lost` the first false one. `gone`: expected items no longer in memory;
+ *  `hidden`: ones search may not show; `unrepresented`: facts in none of the expected items' own fields; `rank` and
+ *  `outsideRank`: the best search's; `outsideFacts`: missing facts shown beside the results, which delivery counts. */
 export interface Result {
   id: string; category: string; set: string; source?: string; absent?: true; ok: boolean; stage: string; missing: string[]; gold: string[]; top: string[]; ms: number;
-  layers: Record<Layer, boolean | null>; lost: Lost; labelled?: Lost; gone?: string[]; hidden?: string[]; unrepresented?: string[]; rank?: number; searches: Searched[];
+  layers: Record<Layer, boolean | null>; lost: Lost; labelled?: Lost; gone?: string[]; hidden?: string[]; unrepresented?: string[];
+  rank?: number; outsideRank?: number; outsideFacts?: string[]; searches: Searched[];
 }
 /** An expected item as stored: whether search may show it, and its own fields as one text (title, thread, sender,
  *  recipients, link, the people on it, its day and time as results print them, body). */
 export interface Stored { id: string; visible: boolean; text: string }
-/** A search the eval ran, with what came back, or the `error` search refused its input with. */
-export interface Ran { input: SearchInput; call?: number; found?: SearchResult; error?: string }
+/** A search the eval ran, with what came back, or why search refused its input. */
+export interface Ran { input: Served; call?: number; found?: Answer; refused?: string }
 
 const normal = (text: string) => text.toLowerCase().replace(/[\u2018\u2019]/g, "'").replace(/[^a-z0-9$@+.']+/g, " ").trim();
 
@@ -88,39 +98,42 @@ async function held(pool: pg.Pool, fact: string): Promise<boolean> {
   return (rowCount ?? 0) > 0;
 }
 
-/** An absent question passes on nothing strong from every search it ran, whatever its (empty) facts; any other on every
- *  fact shown somewhere in their results. */
+/** Recall as the eval has always counted it, over the top results of the searches that ran: an absent question passes
+ *  when at least one ran and none said anything strong, whatever its (empty) facts; any other on every fact shown. */
 export function scoreQuestion(question: Question, found: readonly Pick<SearchResult, "results" | "nothing_strong">[]): { ok: boolean; missing: string[] } {
-  if (question.absent) return { ok: found.every(each => each.nothing_strong === true), missing: [] };
+  if (question.absent) return { ok: found.length > 0 && found.every(each => each.nothing_strong === true), missing: [] };
   const shown = found.map(each => normal(renderResults(each.results))).join("\n");
   const missing = (question.facts ?? []).filter(fact => !shown.includes(normal(fact)));
   return { ok: missing.length === 0, missing };
 }
 
 /** The searches a question asks: its own query with its own filters over the ten results agents see, then each call the
- *  agent made, as made. Asked at a moment, each runs as of then: dates in its query count from that moment, and one that
- *  names no end date ends there (one that does keeps it: an agent asking about next week's events named the week). */
-export function searchesOf(question: Question, judge = true): { input: SearchInput; call?: number }[] {
-  const asked: { input: SearchInput; call?: number }[] = [
-    ...(question.query === undefined ? [] : [{ input: { ...question.filters, query: question.query, limit: 10 } }]),
-    ...(question.calls ?? []).map((input, call) => ({ input, call })),
-  ];
-  return asked.map(({ input, call }) => ({
-    input: { ...input, ...(question.at && !input.to ? { to: question.at } : {}), ...(judge ? {} : { judge: false }), trace: true },
-    ...(call === undefined ? {} : { call }),
-  }));
+ *  agent made, as memory-mcp serves it (its public input rules, `outside` set). One the input rules refuse comes back
+ *  `refused`. Asked at a moment, each runs as of then (`asOf`, never a `to` of the caller's), and dates in its query count
+ *  from that moment. */
+export function searchesOf(question: Question, judge = true): Ran[] {
+  const replay = { ...(question.at ? { asOf: question.at } : {}), ...(judge ? {} : { judge: false }), trace: true };
+  const own: Ran[] = question.query === undefined ? [] : [{ input: { ...question.filters, query: question.query, limit: 10, ...replay } }];
+  return [...own, ...(question.calls ?? []).map((call, at): Ran => {
+    const served = MCP_TOOLS.search.input.safeParse(call);
+    return served.success
+      ? { call: at, input: { ...served.data, outside: true, ...replay } }
+      : { call: at, input: { query: String(call.query), ...replay }, refused: z.prettifyError(served.error) };
+  })];
 }
 
-/** Where one search left the gold items: the rank of its first result showing one, else `candidates` (no channel found
- *  any), `fused N` (fusion ranked the best Nth, past the results) or `judged out` (fused within the results, then pushed
- *  out by the judge or the strong-first order). */
-function located({ input, found }: Ran, gold: readonly string[]): { rank?: number; stage?: string } {
+/** Where one search left the gold items: the rank of its first result showing one; else the stage that lost them from the
+ *  results, `candidates` (no channel found any), `fused N` (fusion ranked the best Nth, past the results) or `judged out`
+ *  (fused within the results, then pushed out by the judge or the strong-first order), with `outsideRank` when one came
+ *  back beside the results instead. */
+function located({ input, found }: Ran, gold: readonly string[]): { rank?: number; outsideRank?: number; stage?: string } {
   if (!found || gold.length === 0) return {};
   const { shown, fused } = found.trace!;
   const at = shown.findIndex(ids => ids.some(id => gold.includes(id)));
   if (at >= 0) return { rank: at + 1 };
+  const beside = (found.outside_filters ?? []).findIndex(hit => gold.includes(hit.id));
   const best = Math.min(...gold.map(id => fused.indexOf(id)).filter(rank => rank >= 0)) + 1;
-  return { stage: !Number.isFinite(best) ? "candidates" : best <= (input.limit ?? 10) ? "judged out" : `fused ${best}` };
+  return { ...(beside >= 0 ? { outsideRank: beside + 1 } : {}), stage: !Number.isFinite(best) ? "candidates" : best <= (input.limit ?? 10) ? "judged out" : `fused ${best}` };
 }
 
 /** Closest to the results first: judged out, then the best fused rank, then never a candidate. */
@@ -135,19 +148,23 @@ function used(label: UseLabel | undefined): boolean | null {
 }
 
 /** Every layer's verdict for one question, from its expected items as stored, the gold items retrieval looks for (the
- *  visible expected items, or items quoting its rarest fact when it names none) and the searches it ran. `stage` is the
- *  legacy diagnosis, short of `stale`, which needs the whole record. */
+ *  visible expected items, or items quoting its rarest fact when it names none) and the searches it ran. Retrieval and
+ *  delivery count what came back beside the results too, as an agent reads it; `ok` stays the top results only. `stage`
+ *  is the legacy diagnosis, short of `stale`, which needs the whole record: `no search` when none was asked, `refused`
+ *  when search refused every one. */
 export function layersOf(question: Question, stored: readonly Stored[], gold: readonly string[], ran: readonly Ran[]): Omit<Result, "id" | "category" | "set" | "source" | "absent" | "ms" | "labelled"> {
   const found = ran.flatMap(each => each.found ?? []);
   const { ok, missing } = scoreQuestion(question, found);
-  const searches = ran.map((each): Searched => ({ ...(each.call === undefined ? {} : { call: each.call }), query: each.input.query, ...(each.error ? { error: each.error } : located(each, gold)) }));
-  const ranks = searches.flatMap(each => each.rank ?? []);
-  const rank = ranks.length ? Math.min(...ranks) : undefined;
+  const searches = ran.map((each): Searched => ({ ...(each.call === undefined ? {} : { call: each.call }), query: each.input.query, ...(each.refused ? { refused: each.refused } : located(each, gold)) }));
+  const best = (ranks: number[]) => ranks.length ? Math.min(...ranks) : undefined;
+  const rank = best(searches.flatMap(each => each.rank ?? []));
+  const outsideRank = best(searches.flatMap(each => each.outsideRank ?? []));
   const top = question.absent ? found.flatMap(each => each.results).filter(hit => hit.strength === "strong").map(hit => hit.id).slice(0, 5) : (found[0]?.results ?? []).slice(0, 5).map(hit => hit.id);
+  const unsearched = ran.length === 0 ? "no search" : "refused";
   const utilization = used(question.utilization);
   if (question.absent) {
     const layers = { capture: null, representation: null, retrieval: null, delivery: null, utilization };
-    return { ok, stage: ok ? "ok" : "strong", missing, gold: [], top, layers, lost: "absent", searches };
+    return { ok, stage: ok ? "ok" : found.length ? "strong" : unsearched, missing, gold: [], top, layers, lost: "absent", searches };
   }
   const facts = question.facts ?? [];
   const expected = expectedOf(question);
@@ -156,14 +173,17 @@ export function layersOf(question: Question, stored: readonly Stored[], gold: re
   const capture = question.capture === "missed" ? false : expected.length ? gone.length + hidden.length === 0 : question.capture ? true : null;
   const own = stored.map(item => normal(item.text));
   const unrepresented = stored.length ? facts.filter(fact => !own.some(text => text.includes(normal(fact)))) : [];
-  const retrieval = gold.length && found.length ? rank !== undefined : null;
-  const layers = { capture, representation: stored.length ? unrepresented.length === 0 : null, retrieval, delivery: found.length ? ok : null, utilization };
+  const beside = normal(found.flatMap(each => (each.outside_filters ?? []).map(hit => `${hit.title} ${hit.who} ${hit.date} ${hit.quote}`)).join("\n"));
+  const outsideFacts = missing.filter(fact => beside.includes(normal(fact)));
+  const retrieval = gold.length && found.length ? rank !== undefined || outsideRank !== undefined : null;
+  const layers = { capture, representation: stored.length ? unrepresented.length === 0 : null, retrieval, delivery: found.length ? missing.length === outsideFacts.length : null, utilization };
   const lost = LAYERS.find(layer => layers[layer] === false) ?? "none";
   const lostBy = searches.flatMap(each => each.stage ?? []).sort((a, b) => nearness(a) - nearness(b))[0];
-  const stage = ok ? "ok" : ran.length === 0 ? "no search" : found.length === 0 ? "error" : gold.length === 0 ? "no gold" : retrieval ? "quote" : lostBy!;
+  const stage = ok ? "ok" : found.length === 0 ? unsearched : gold.length === 0 ? "no gold" : rank !== undefined ? "quote" : lostBy!;
   return {
     ok, stage, missing, gold: [...gold], top, layers, lost, searches,
-    ...(gone.length ? { gone } : {}), ...(hidden.length ? { hidden } : {}), ...(unrepresented.length ? { unrepresented } : {}), ...(rank === undefined ? {} : { rank }),
+    ...(gone.length ? { gone } : {}), ...(hidden.length ? { hidden } : {}), ...(unrepresented.length ? { unrepresented } : {}),
+    ...(rank === undefined ? {} : { rank }), ...(outsideRank === undefined ? {} : { outsideRank }), ...(outsideFacts.length ? { outsideFacts } : {}),
   };
 }
 
@@ -178,18 +198,19 @@ export async function runRecall(pool: pg.Pool, questions: readonly Question[], {
     const started = Date.now();
     const ran: Ran[] = [];
     for (const each of searchesOf(question, judge)) {
+      if (each.refused) { ran.push(each); continue; }
       try {
         ran.push({ ...each, found: await search(pool, each.input, now) });
       } catch (error) {
-        // a call the agent made with input search refuses (a date it cannot read) came back with nothing
+        // memory-mcp answers input search cannot read (a date it cannot parse) with this error, and nothing else
         if (!(error instanceof CallerError)) throw error;
-        ran.push({ ...each, error: error.message });
+        ran.push({ ...each, refused: error.message });
       }
     }
     const ms = Date.now() - started;
     const scored = layersOf(question, stored, gold, ran);
     // a fact no longer anywhere in memory (a note rewritten as the truth changed, an item gone) is the question's fault
-    const stale = scored.layers.delivery === false && (await Promise.all(scored.missing.map(fact => held(pool, fact)))).some(found => !found);
+    const stale = !scored.ok && scored.layers.delivery !== null && (await Promise.all(scored.missing.map(fact => held(pool, fact)))).some(found => !found);
     results.push({
       id: question.id, category: question.category, set: question.set ?? "", ...(question.source ? { source: question.source } : {}), ...(question.absent ? { absent: true as const } : {}),
       ...scored, ...(stale ? { stage: "stale" } : {}), ms, ...(question.lost ? { labelled: question.lost } : {}),
@@ -199,14 +220,17 @@ export async function runRecall(pool: pg.Pool, questions: readonly Question[], {
 }
 
 const LOSSES: readonly Lost[] = [...LAYERS, "none", "absent"];
+/** A question none of whose searches ran: none was asked, or search refused each one. */
+const unsearched = (result: Result) => result.stage === "no search" || result.stage === "refused";
 
 /** `ok`/`n` count the answerable questions that ran a search; `abstain` the ones with no answer, kept apart so recall
- *  stays comparable with runs before they existed. `layers` counts each layer's passes over the questions it could check,
- *  `lost` (and per family, `bySource`) where each question first lost its answer, and `labelled` how often that agrees
- *  with the label. */
+ *  stays comparable with runs before they existed. `refused` counts searches memory-mcp would have refused, which neither
+ *  find an answer nor abstain. `layers` counts each layer's passes over the questions it could check, `lost` (and per
+ *  family, `bySource`) where each question first lost its answer, and `labelled` how often that agrees with the label. */
 export function summarize(all: readonly Result[]) {
-  const results = all.filter(each => !each.absent && each.stage !== "no search");
-  const absent = all.filter(each => each.absent);
+  const results = all.filter(each => !each.absent && !unsearched(each));
+  const absent = all.filter(each => each.absent && !unsearched(each));
+  const refused = all.flatMap(each => each.searches).filter(each => each.refused).length;
   const tally = (key: (result: Result) => string) => {
     const out: Record<string, string> = {};
     for (const [name, group] of Object.entries(Object.groupBy(results, key))) out[name] = `${group!.filter(each => each.ok).length}/${group!.length}`;
@@ -227,6 +251,7 @@ export function summarize(all: readonly Result[]) {
   return {
     n: results.length, ok: results.filter(each => each.ok).length, stale: stale.length,
     ...(absent.length ? { abstain: { n: absent.length, ok: absent.filter(each => each.ok).length } } : {}),
+    ...(refused ? { refused } : {}),
     // Summary consumers get a short list of questions to update, by id.
     ...(stale.length ? { needsUpdate: stale.join(", ").slice(0, 120) } : {}),
     medianMs: ms[Math.floor(ms.length / 2)] ?? 0, p90Ms: ms[Math.floor(ms.length * 0.9)] ?? 0, bySet: tally(each => each.set || "-"), byCategory: tally(each => each.category), stages,
@@ -255,10 +280,10 @@ function why(result: Result): string {
     case "capture": return result.gone ? `not in memory: ${result.gone.join(", ")}` : result.hidden ? `hidden from search: ${result.hidden.join(", ")}` : "labelled missed";
     case "representation": return `not in its items: ${JSON.stringify(result.unrepresented)}`;
     case "retrieval": return result.stage;
-    case "delivery": return `${result.stage}, missing ${JSON.stringify(result.missing)}`;
+    case "delivery": return `${result.stage}, missing ${JSON.stringify(result.missing.filter(fact => !result.outsideFacts?.includes(fact)))}`;
     case "utilization": return "the reply, as labelled";
-    case "absent": return `answered by ${result.top.join(", ")}`;
-    case "none": return result.stage;
+    case "absent": return result.stage === "strong" ? `answered by ${result.top.join(", ")}` : result.stage;
+    case "none": return result.outsideFacts ? `shown only beside the results (outside_filters): ${JSON.stringify(result.outsideFacts)}` : result.stage;
   }
 }
 
@@ -268,7 +293,7 @@ export async function evalCommand(args: string[]): Promise<void> {
   try {
     const { summary, results, out } = await evaluate(pool, args.find(arg => !arg.startsWith("--")), judge);
     console.info(JSON.stringify(summary, null, 1));
-    for (const each of results.filter(result => result.absent ? !result.ok : result.lost !== "none" || !result.ok && result.stage !== "no search")) {
+    for (const each of results.filter(result => result.absent ? !result.ok : result.lost !== "none" || !result.ok && !unsearched(result))) {
       console.info(`${each.id} ${each.lost}${each.labelled && each.labelled !== each.lost ? ` (labelled ${each.labelled})` : ""}: ${why(each)}`);
     }
     console.info(`→ ${out}`);

@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type pg from "pg";
 import type { Result as Hit, SearchResult } from "../memory/search.js";
 import { freshDatabase } from "../testdb.js";
-import { type Question, type Ran, type Result, type Stored, layersOf, runRecall, scoreQuestion, searchesOf, summarize } from "./recall.js";
+import { type Call, type Question, type Ran, type Result, type Stored, layersOf, runRecall, scoreQuestion, searchesOf, summarize } from "./recall.js";
 
 const hit = (strength: Hit["strength"], quote: string, id = "gmail:1"): Hit => ({ id, chunk: id, title: "Order", date: "2026-10-01T12:00:00Z", who: "Shop", source: "gmail", kind: "email", quote, strength, why: "words" });
 
@@ -42,16 +42,23 @@ it("bug: the runner dropped a question's own filters, so \"what did Sam say in 2
   expect(searchesOf({ id: "q-4", category: "money", query: "rent", facts: ["$900"] })).toEqual([{ input: { query: "rent", limit: 10, trace: true } }]);
 });
 
-it("replays the agent's own searches as of the moment it asked: an open-ended one ends then, one naming its dates keeps them", () => {
+it("bug: the replay cutoff was the caller's own `to`, which a record's date and a conversation's later replies get past, and which made every replayed call look filtered", () => {
   const moment: Question = {
     id: "m-1", category: "money", at: "2026-03-03T15:00:00Z", facts: ["$42.10"],
     calls: [{ query: "lantern receipt", source: ["imessage"], limit: 3 }, { query: "lantern pickup", from: "2026-03-01", to: "2026-03-09", exact: true }],
   };
   expect(searchesOf(moment, false)).toEqual([
-    { call: 0, input: { query: "lantern receipt", source: ["imessage"], limit: 3, to: "2026-03-03T15:00:00Z", judge: false, trace: true } },
-    { call: 1, input: { query: "lantern pickup", from: "2026-03-01", to: "2026-03-09", exact: true, judge: false, trace: true } },
+    { call: 0, input: { query: "lantern receipt", source: ["imessage"], limit: 3, asOf: "2026-03-03T15:00:00Z", outside: true, judge: false, trace: true } },
+    { call: 1, input: { query: "lantern pickup", from: "2026-03-01", to: "2026-03-09", exact: true, asOf: "2026-03-03T15:00:00Z", outside: true, judge: false, trace: true } },
   ]);
-  expect(searchesOf({ ...moment, query: "what did the lantern cost" }).map(each => [each.call, each.input.query, each.input.limit])).toEqual([[undefined, "what did the lantern cost", 10], [0, "lantern receipt", 3], [1, "lantern pickup", undefined]]);
+  // the question's own query is the eval's ten results, not a replayed call: it asks for nothing beside them
+  expect(searchesOf({ ...moment, query: "what did the lantern cost" }).map(each => [each.call, each.input.query, each.input.limit, each.input.outside])).toEqual([[undefined, "what did the lantern cost", 10, undefined], [0, "lantern receipt", 3, true], [1, "lantern pickup", undefined, true]]);
+});
+
+it("bug: a bare source string reached Postgres unparsed; a replayed call takes memory-mcp's input rules, and one they refuse is refused", () => {
+  const [bare, wrong] = searchesOf({ id: "m-3", category: "mail", facts: ["$42.10"], calls: [{ query: "lantern receipt", source: "gmail" }, { query: "lantern receipt", limit: "ten" } as unknown as Call] });
+  expect(bare).toEqual({ call: 0, input: { query: "lantern receipt", source: ["gmail"], outside: true, trace: true } });
+  expect(wrong).toMatchObject({ call: 1, input: { query: "lantern receipt" }, refused: expect.stringContaining("limit") });
 });
 
 describe("layers", () => {
@@ -116,6 +123,30 @@ describe("layers", () => {
     expect(summary).toMatchObject({ n: 0, layers: { capture: "1/1", retrieval: "0/0" } });
   });
 
+  it("bug: an answer memory-mcp showed beside the results (outside_filters) counted as never returned or delivered", () => {
+    const beside: Ran = { ...searched([hit("weak", "unrelated", "gmail:1")], [["gmail:1"]], ["gmail:1"]), call: 0 };
+    beside.found!.outside_filters = [
+      { id: "gmail:3", title: "Other", source: "gmail", date: "2026-03-01T12:00:00Z", who: "Shop", quote: "nothing here" },
+      { id: "gmail:7", title: "Order AB12", source: "gmail", date: "2026-03-02T15:00:00Z", who: "Shop", quote: "Total $42.10" },
+    ];
+    const out = layersOf(ask, [receipt, later], ["gmail:7", "gmail:8"], [beside]);
+    expect(out).toMatchObject({ lost: "none", outsideRank: 2, outsideFacts: ["$42.10", "AB12"], searches: [{ call: 0, outsideRank: 2, stage: "candidates" }], layers: { retrieval: true, delivery: true } });
+    // recall's top-ten measure stays as it was: the results themselves held neither fact
+    expect(out).toMatchObject({ ok: false, stage: "candidates", missing: ["$42.10", "AB12"] });
+    expect(out).not.toHaveProperty("rank");
+  });
+
+  it("bug: a search refused for its input counted as an honest abstention, and a question whose every search was refused counted toward recall", () => {
+    const refused: Ran = { call: 0, input: { query: "lantern trip", from: "soon" }, refused: "Not a date: soon" };
+    const absent = layersOf({ id: "fp-2", category: "false-premise", absent: true, calls: [{ query: "lantern trip", from: "soon" }] }, [], [], [refused]);
+    expect(absent).toMatchObject({ ok: false, stage: "refused", lost: "absent", searches: [{ call: 0, refused: "Not a date: soon" }] });
+    const answerable = layersOf(ask, [receipt, later], ["gmail:7", "gmail:8"], [refused]);
+    expect(answerable).toMatchObject({ stage: "refused", layers: { retrieval: null, delivery: null } });
+    const summary = summarize([{ ...layered("fp-2", "absent"), absent: true, ...absent }, { ...layered("m-2", "none"), ...answerable }]);
+    expect(summary).toMatchObject({ n: 0, refused: 2 });
+    expect(summary).not.toHaveProperty("abstain");
+  });
+
   it("summarizes each layer, the first loss per question and family, and agreement with the labels", () => {
     const summary = summarize([
       layered("a", "none", { source: "texts", labelled: "none" }),
@@ -138,8 +169,12 @@ describe.runIf(!!process.env.TEST_DATABASE_URL)("layers on a database", () => {
     const items = [
       ["text-1", "imessage", "2026-03-02T15:00:00Z", "", "are we still on for the cerulean lantern swap", "chat"],
       ["text-2", "imessage", "2026-03-02T15:05:00Z", "", "yes, bring the receipt, it was $42.10", "chat"],
+      ["text-reply", "imessage", "2026-03-03T12:10:00Z", "", "pickup confirmed for noon", "chat"],
       ["text-later", "imessage", "2026-03-05T15:00:00Z", "", "cerulean lantern swap moved to Friday", "chat"],
       ["note-private", "note", "2026-03-01T12:00:00Z", "", "cerulean lantern stash under the stairs", null],
+      ["mail-later", "gmail", "2026-03-05T15:00:00Z", "Invoice", "invoice for the cerulean lantern repair, total $88.00", "repair"],
+      ["record-due", "record", "2026-03-02T12:00:00Z", "Bill", "Bill · cerulean lantern repair · due Mar 2 · $88.00", null],
+      ["event-later", "calendar", "2026-03-06T15:00:00Z", "Lantern pickup appointment", "cerulean lantern pickup appointment at the shop", null],
     ];
     for (const [id, source, at, title, body, thread] of items) {
       await pool.query(`INSERT INTO memory.items (id,source,kind,at,title,body,thread,hash,origin) VALUES ($1,$2,'message',$3,$4,$5,$6,'fixture','event')`, [id, source, at, title, body, thread]);
@@ -149,7 +184,9 @@ describe.runIf(!!process.env.TEST_DATABASE_URL)("layers on a database", () => {
     await pool.query(`INSERT INTO memory.people(id,kind,name) VALUES ('person:casey','person','Casey Example');
       INSERT INTO memory.item_people VALUES ('text-1','person:casey','sender'), ('text-2','person:casey','sender');
       INSERT INTO memory.private(target,by) VALUES ('note-private','test');
-      UPDATE memory.items SET sender = '+15550100' WHERE id IN ('text-1', 'text-2')`);
+      UPDATE memory.items SET sender = '+15550100' WHERE id IN ('text-1', 'text-2');
+      UPDATE memory.items SET meta = '{"item":"mail-later"}' WHERE id = 'record-due';
+      INSERT INTO memory.records(id,item_id,type,at,due_at,extractor) VALUES ('record-due','mail-later','bill','2026-03-05T15:00:00Z','2026-03-02','test')`);
   }, 30_000);
   afterAll(async () => { await pool?.end(); });
 
@@ -175,5 +212,35 @@ describe.runIf(!!process.env.TEST_DATABASE_URL)("layers on a database", () => {
     expect(results.gone).toMatchObject({ lost: "capture", gone: ["note-deleted"] });
     expect(results.unsearched).toMatchObject({ stage: "no search", lost: "representation", layers: { retrieval: null, delivery: null } });
     expect(summarize(Object.values(results)).n).toBe(5);
+  });
+
+  it("replays each call as memory-mcp served it, and as the record stood at the moment asked", async () => {
+    const at = "2026-03-03T12:00:00Z";
+    const repair = { category: "money", at, expected: ["mail-later"], facts: ["$88.00"] };
+    const questions: Question[] = [
+      // the bill's record is dated by its due day, before the moment; the mail it was read from came after
+      { id: "record", ...repair, calls: [{ query: "cerulean lantern repair" }] },
+      // a window the agent named reaches past the moment, but no mail sent after it existed yet
+      { id: "window", ...repair, calls: [{ query: "cerulean lantern repair", from: "2026-03-01", to: "2026-03-08" }] },
+      // a reply ten minutes after the moment is not yet part of the conversation it joins
+      { id: "reply", category: "texts", at, expected: ["text-reply"], facts: ["pickup confirmed"], calls: [{ query: "cerulean lantern swap" }] },
+      // an event already on the calendar is found by a search that names its week, not by one that names no dates
+      { id: "event-open", category: "calendar", at, expected: ["event-later"], facts: ["appointment"], calls: [{ query: "lantern pickup appointment" }] },
+      { id: "event-week", category: "calendar", at, expected: ["event-later"], facts: ["appointment"], calls: [{ query: "lantern pickup appointment", from: "2026-03-04", to: "2026-03-08" }] },
+      // an unknown person and a blank literal search find nothing; a bare source string is a one-item list
+      { id: "empty", category: "texts", at, expected: ["text-1"], facts: ["cerulean"], calls: [{ query: "cerulean lantern", person: "Nobody Here" }, { query: " ", exact: true }] },
+      { id: "bare", category: "texts", at, expected: ["text-1"], facts: ["cerulean"], calls: [{ query: "cerulean lantern swap", source: "imessage" }] },
+      // a date search cannot read is refused, which is not an honest "nothing"
+      { id: "refused", category: "false-premise", at, absent: true, calls: [{ query: "cerulean lantern", from: "soon" }] },
+    ];
+    const results = Object.fromEntries((await runRecall(pool, questions, { judge: false })).map(result => [result.id, result]));
+    for (const id of ["record", "window", "reply", "event-open"]) expect(results[id]).toMatchObject({ lost: "retrieval", stage: "candidates", ok: false });
+    expect(results["event-week"]).toMatchObject({ lost: "none", rank: 1 });
+    // with memory-mcp's outside pass, the person-filtered call also shows text-1 beside its results; either way it ran
+    expect(results.empty).toMatchObject({ stage: "candidates", searches: [{ call: 0, stage: "candidates" }, { call: 1, stage: "candidates" }] });
+    expect(results.bare).toMatchObject({ lost: "none", rank: 1 });
+    expect(results.refused).toMatchObject({ ok: false, stage: "refused", searches: [{ refused: "Not a date: soon" }] });
+    expect(summarize(Object.values(results))).toMatchObject({ n: 7, refused: 1 });
+    expect(summarize(Object.values(results))).not.toHaveProperty("abstain");
   });
 });

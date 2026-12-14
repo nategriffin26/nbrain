@@ -28,8 +28,11 @@ import { type Reach, reachSql } from "../mcp/types.js";
  *  the owner marked private (memory.private), left out otherwise. `cards`: only items with a library card that matches
  *  (memory.cards; project matches any of the card's projects). `exact`: the query word for word (case-insensitive) in an
  *  item's text or title, newest first, every match strong. `reach`: only what a token that does not read every item may
- *  read (mcp/types.ts); `source` narrows within it. */
-export interface SearchInput { query: string; person?: string; source?: string[]; reach?: Reach; from?: string; to?: string; limit?: number; judge?: boolean; trace?: boolean; private?: boolean; exact?: boolean; cards?: { kind?: string; status?: string; project?: string } }
+ *  read (mcp/types.ts); `source` narrows within it. `asOf`: the record as it stood at that moment, for the eval's replays
+ *  of past questions: nothing sent after it (a record by the item it was read from) and no later reply in a conversation;
+ *  an event after it only when the search names its own `to`, as an agent asking about next week's events names the week.
+ *  It is not a filter the caller chose. */
+export interface SearchInput { query: string; person?: string; source?: string[]; reach?: Reach; from?: string; to?: string; asOf?: string; limit?: number; judge?: boolean; trace?: boolean; private?: boolean; exact?: boolean; cards?: { kind?: string; status?: string; project?: string } }
 /** `record`: what a record read from the item (type, when, status, ref), which search found it by. `strength`: strong when
  *  the judge says it answers the query, weak when it only shares words or meaning. `folded`: the
  *  look-alikes folded into it (one order's mails, one thread's messages), oldest first, so the sequence that makes one
@@ -128,6 +131,14 @@ export function containsTerm(text: string, term: string): boolean {
 
 function withoutCodes(alias: string): string {
   return `NOT (${alias}.source IN ('gmail', 'imessage') AND (${alias}.title || ' ' || left(${alias}.body, 1000)) ~* '(verification|security|authentication|one.time|login|sign.in)[ -]*(code|pin)|code (is|for your)|[0-9]{4,8} is your')`;
+}
+
+/** What existed at `asOf` (see SearchInput): an item by when it was sent, a record by the item it was read from, and any
+ *  calendar event when `events` (the search named its own `to`). */
+function asOfSql(alias: string, at: string, events: boolean): string {
+  return `(${alias}.source NOT IN ('record', 'calendar') AND ${alias}.at <= ${at}
+    OR ${alias}.source = 'calendar' AND ${events ? "true" : `${alias}.at <= ${at}`}
+    OR ${alias}.source = 'record' AND EXISTS (SELECT 1 FROM memory.records r JOIN memory.items s ON s.id = r.item_id WHERE r.id = ${alias}.id AND s.at <= ${at}))`;
 }
 
 /** Day bound of a from/to filter: a bare date is a whole local day (`to` inclusive). */
@@ -271,11 +282,12 @@ export async function judge(query: string, documents: readonly string[]): Promis
 
 export async function search(pool: Pool, input: SearchInput, now = new Date()): Promise<SearchResult> {
   const started = Date.now();
-  if (input.exact && !input.query.trim()) return { results: [], nothing_strong: true, ms: Date.now() - started, channels: { exact: 0 } };
+  if (input.exact && !input.query.trim()) return { results: [], nothing_strong: true, ms: Date.now() - started, channels: { exact: 0 }, ...(input.trace ? { trace: { channels: {}, fused: [], shown: [] } } : {}) };
   const limit = Math.min(30, Math.max(1, Math.round(input.limit ?? 10)));
   const sql = new Sql();
   const clauses = ["i.source <> 'memory'", currentSql("i")];
   clauses.push(visibleSql("i", input.private));
+  if (input.asOf) clauses.push(asOfSql("i", sql.add(bound(input.asOf, false)), !!input.to));
   const includeCodes = /\b(codes?|otp|one[- ]time|password|passcode|2fa|verification|authenticate|\d{4,8})\b/i.test(input.query);
   if (!includeCodes) clauses.push(withoutCodes("i"));
   if (input.cards) {
@@ -288,7 +300,7 @@ export async function search(pool: Pool, input: SearchInput, now = new Date()): 
   let person: Person[] | undefined;
   if (input.person?.trim()) {
     person = await resolvePerson(pool, input.person);
-    if (person.length === 0) return { results: [], nothing_strong: true, person: [], ms: Date.now() - started, channels: {} };
+    if (person.length === 0) return { results: [], nothing_strong: true, person: [], ms: Date.now() - started, channels: {}, ...(input.trace ? { trace: { channels: {}, fused: [], shown: [] } } : {}) };
     clauses.push(personSql("i", person, ids => sql.add(ids)));
   }
   if (input.reach) clauses.push(reachSql("i", sql.add(input.reach.sources), sql.add(input.reach.agent)));
@@ -554,8 +566,9 @@ interface Line { id: string; at: Date; who: string; body: string }
 
 const LINE = `m.id, m.at, m.body, CASE WHEN m.from_me THEN ${OWNER_SQL} ELSE coalesce((SELECT p.name FROM memory.item_people r JOIN memory.people p ON p.id = r.person_id WHERE r.item_id = m.id AND r.role = 'sender' AND NOT (p.kind = 'person' AND m.source = 'imessage' AND m.sender ~ '^[0-9]{1,6}$') LIMIT 1), m.sender_name, m.sender, '') END AS who`;
 
-function neighborFilter(input: Pick<SearchInput, "reach" | "private">, params: unknown[], includeCodes = true) {
+function neighborFilter(input: Pick<SearchInput, "reach" | "private" | "asOf">, params: unknown[], includeCodes = true) {
   const conditions = [visibleSql("m", input.private)];
+  if (input.asOf) conditions.push(`m.at <= $${params.push(bound(input.asOf, false))}`);
   if (!includeCodes) conditions.push(withoutCodes("m"));
   if (input.reach) conditions.push(reachSql("m", `$${params.push(input.reach.sources)}`, `$${params.push(input.reach.agent)}`));
   return conditions.join(" AND ");
