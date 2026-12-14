@@ -131,5 +131,23 @@ Put `bin/` on your `PATH` to type `nbrain`. `nbrain help` lists them:
 | `weekly [--send]` | Prints this week's Sunday message, or sends it |
 | `omp` | Reads new omp sessions now |
 | `session-ingest` | Archives and indexes new or changed sessions. Run once on upgrade to correct older worker launches. The event indexer refreshes those turns without changing their dates or the archive. |
-| `repair-mail [--since <date>] [--apply]` | Reads stored mail again by id and lists each item whose body the reader now gets more from: more words, a money figure, or no leftover HTML. Run once on upgrade with `--apply`; ingest's indexer rewrites those items, and the records loop reads them again. Mail deleted from Gmail keeps what is stored. |
+| `repair-times [--apply]` | Dates stored X bookmarks by their post and ends stored all-day events when the day after their last starts. See Repairs. |
+| `repair-mail [--since <date>] [--until <date>] [--ids <file>] [--apply]` | Reads stored mail again by id and lists each item whose text the reader now gets more from. See Repairs. |
+| `repair-mail --restore <backup> [--apply]` | Shows what changed since a `repair-mail --apply` saved its backup, and puts the saved rows back |
 | `eval [questions.json]` | The retrieval eval |
+
+## Repairs
+
+Bookmarks, all-day events and mail stored by older versions need one repair each after updating. Without `--apply` each command only reports.
+
+`repair-times` writes bookmark and calendar items itself, so ingest must be stopped while it runs; with `--apply` it refuses while ingest holds its lock.
+
+1. `launchctl bootout gui/$(id -u)/dev.brain.ingest`
+2. `nbrain repair-times`, then `nbrain repair-times --apply`. Each bookmark takes its post's time and keeps the read that found it as `bookmark_found_at`. Its library card or skip moves to the new date, so the library does not read an unchanged post again. Each all-day event ends when the day after its last day starts, and its appointment follows. The run ends by checking that every bookmark item carries its event's date, every all-day appointment its event's end, and that no bookmark went back to the library's queue; it stops with an error otherwise. A run cut short is finished by running it again.
+3. `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/dev.brain.ingest.plist`
+
+`repair-mail` runs beside ingest: it writes through each mail's event, and the indexer and records loop take it from there. Mail stored without an event (an import or an old backfill) is rewritten in place, keeping its sender name and other fields.
+
+- The dry run lists each item as `rewrite` (the text read again says more and loses nothing) or `review` (it loses a money figure or a link, or the item has an imported record the records loop will not read again), with its records. It counts the model calls the records loop will make for the rewrites. Headers are left out of the comparison. Private mail is left as stored.
+- `--apply` writes the rewrites. To write reviewed items too, list them, one id per line, in a file for `--ids`; the dry run's lines work as they are. `--since` and `--until` split a long pass into windows that do not overlap.
+- Before writing an item, `--apply` saves its event, item, records and records-loop mark to `$BRAIN_HOME/repairs/repair-mail-<time>.jsonl`. Once the records loop has read the rewrites, `repair-mail --restore <that file>` lists what changed (text, record amounts, chain links, records added or removed); with `--apply` it puts the saved rows back.

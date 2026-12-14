@@ -10,7 +10,7 @@ Connectors run only when named in `CONNECTORS`. Each keeps its position in `brai
 
 | Connector | Reads | Every |
 |---|---|---|
-| `gmail` | New mail through the `gmail` app in [Executor](https://executor.sh), skipping drafts and spam. A mail's text is its plain part (read as HTML when it holds markup), unless the HTML part's text has twice its words or more money figures the plain part lacks than the reverse | 1 min |
+| `gmail` | New mail through the `gmail` app in [Executor](https://executor.sh), skipping drafts and spam. A mail's text is its plain part (read as HTML when it holds markup), unless the HTML part's text has twice its words or more distinct money figures | 1 min |
 | `imessage` | Messages through Executor's `apple-messages` app; once an hour the last 48 hours again, so later reactions and edits land | 1 min |
 | `calendar` | Executor's `apple-calendar` app, a week back to 30 days ahead, read whole; a missing upcoming event is marked deleted | 5 min |
 | `x` | New bookmarks through `xurl`, stopping at the first one already known; the first run only records where the bookmarks are | 06:45 and 17:45 |
@@ -19,7 +19,7 @@ Connectors run only when named in `CONNECTORS`. Each keeps its position in `brai
 
 Each X bookmark is hydrated from free sources: the post, its thread and parents, quotes, the article, replies, linked pages (through the rendering page reader, `PAGE_READER`) and a model's description of each image. It is dated by its post; X gives no bookmark time, so `bookmark_found_at` records the read that first listed it.
 
-Bookmarks and all-day events stored by older versions need one repair after updating: `PGTZ="$TZ" psql "$DATABASE_URL" -1 -v ON_ERROR_STOP=1 -f bin/repair-times.sql`. It dates each bookmark by its post, ends each all-day event when the day after its last day starts, and has the indexer read every calendar event again. Running it twice changes nothing.
+Bookmarks and all-day events stored by older versions need one repair after updating, with ingest stopped: `nbrain repair-times --apply` (setup.md, Repairs). It dates each bookmark by its post and moves its library card or skip to the new date, and ends each all-day event when the day after its last day starts. Running it twice changes nothing.
 
 These arrive without a connector:
 

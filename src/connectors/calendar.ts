@@ -26,7 +26,9 @@ return answer.events.map(e => ({ id: String(e.id), title: String(e.title ?? ""),
 
 /** All-day dates are local wall dates, not UTC midnights. Calendar names an all-day event's last day (ending 23:59:59),
  *  so it ends when the day after that one starts: a Fri–Sat event runs from Friday 00:00 to Sunday 00:00. */
-const instant = (value: string, allDay: boolean, end: boolean): number => (allDay ? Date.parse(dayBounds(Date.parse(`${value}T12:00:00Z`))[end ? 1 : 0]) : Date.parse(value));
+export const instant = (value: string, allDay: boolean, end: boolean): number => (allDay ? Date.parse(dayBounds(Date.parse(`${value}T12:00:00Z`))[end ? 1 : 0]) : Date.parse(value));
+/** The time line of an all-day event from its first through its last day. */
+export const allDayWhen = (first: string, last: string): string => `${first}${last === first ? "" : ` to ${last}`}, all day`;
 
 export async function pollCalendar(pool: Pool): Promise<void> {
   await guarded(pool, SOURCE, async () => {
@@ -41,7 +43,7 @@ export async function pollCalendar(pool: Pool): Promise<void> {
       const end = instant(event.end, event.all_day, true);
       if (!Number.isFinite(start) || !Number.isFinite(end)) throw new Error(`Calendar answered ${event.id} without times`);
       const ref = `${event.id}@${start}`;
-      const when = event.all_day ? `${event.start}${event.end === event.start ? "" : ` to ${event.end}`}, all day` : `${localTime(start)} to ${localTime(end)}`;
+      const when = event.all_day ? allDayWhen(event.start, event.end) : `${localTime(start)} to ${localTime(end)}`;
       seen.add(ref);
       const data = { title: event.title, calendar: event.calendar, location: event.location, notes: event.notes, recurring: event.recurring, all_day: event.all_day, start: new Date(start).toISOString(), end: new Date(end).toISOString() };
       await insertEvent(pool, {

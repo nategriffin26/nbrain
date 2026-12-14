@@ -11,6 +11,7 @@ import { pollGmail } from "./connectors/gmail.js";
 import { pollMessages } from "./connectors/messages.js";
 import { pollOmp } from "./connectors/omp.js";
 import { pollX } from "./connectors/x.js";
+import { ingestLock } from "./events/store.js";
 import { applyCorrections, nightly } from "./curator.js";
 import { captureCards } from "./library/capture.js";
 import { triageCards } from "./library/cards.js";
@@ -29,6 +30,9 @@ const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL, max: 8 })
 pool.on("error", error => console.error("pool:", error.message));
 await pool.query(await readFile(new URL("./memory/schema.sql", import.meta.url), "utf8"));
 await prepareReader(pool);
+// one ingest at a time, and none while a repair rewrites what its loops read; a lost connection lets go, so stop then
+const lock = (await ingestLock(pool, true))!;
+lock.on("error", error => { console.error("ingest lock:", error.message); process.exit(1); });
 
 interface Loop { name: string; every: number; run: () => Promise<unknown> }
 

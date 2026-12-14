@@ -1,12 +1,8 @@
 // Gmail through Executor's Gmail app. Instead of a time-window
 // query the cursor is Gmail's own history id: each poll lists the messages added since it, reads each (headers and the
 // text body) and moves the cursor. The first poll only records where the mailbox is now (start from now).
-// `nbrain repair-mail` reads stored mail again, so mail kept by an older reader gets the body this one reads.
-import { setTimeout as sleep } from "node:timers/promises";
-import pg, { type Pool } from "pg";
+import type { Pool } from "pg";
 import { insertEvent, readCursor, cursorOk, type NewEvent } from "../events/store.js";
-import { itemOfEvent } from "../memory/events.js";
-import { cleanText } from "../memory/text.js";
 import { addresses, guarded, htmlText, tidy } from "./common.js";
 import { executorProgram } from "./executor.js";
 
@@ -92,7 +88,7 @@ const MARKUP = /<(?:!--|!doctype\s|[a-z][a-z0-9]*(?:\s[^<>]*)?(?:\/?>|$))/i;
 
 /**
  * The text a mail carries: its plain part (read as HTML when it holds markup), unless the HTML part's text has twice its
- * words or more money figures the plain part lacks than the reverse. Transactional mail often sends only a preheader,
+ * words or more distinct money figures. Transactional mail often sends only a preheader,
  * or a different summary, as plain text; promotions often put their text in the plain part and pictures in the HTML.
  */
 export function mailText(mail: Pick<Mail, "plain" | "html" | "snippet">): string {
@@ -101,10 +97,7 @@ export function mailText(mail: Pick<Mail, "plain" | "html" | "snippet">): string
   const raw = decode(mail.plain);
   const plain = MARKUP.test(raw) ? htmlText(raw) : raw;
   if (html === null) return plain;
-  const [inPlain, inHtml] = [amounts(plain), amounts(html)];
-  const htmlOnly = [...inHtml].filter(each => !inPlain.has(each)).length;
-  const plainOnly = [...inPlain].filter(each => !inHtml.has(each)).length;
-  return words(html) > 2 * words(plain) || htmlOnly > plainOnly ? html : plain;
+  return words(html) > 2 * words(plain) || amounts(html).size > amounts(plain).size ? html : plain;
 }
 
 /** The event one mail makes. */
@@ -146,67 +139,26 @@ export async function pollGmail(pool: Pool): Promise<void> {
   });
 }
 
-const READERS = 4;
+/** The From/To/Cc lines mailEvent puts first. An import stored none, so bodies are compared without them. */
+const HEADER = /^From:[^\n]*\nTo:[^\n]*(?:\nCc:[^\n]*)?(?:\n\n|$)/;
+const LINK = /https?:\/\/\S+|<link>/g;
 
-/** What a body read again says beyond the stored one (markup it drops, words, money figures, links), or undefined when nothing. */
-function gain(fresh: string, stored: string): string | undefined {
-  if (fresh === stored) return undefined;
-  const kept = amounts(stored);
-  const added = [...amounts(fresh)].filter(each => !kept.has(each));
-  const unmarked = MARKUP.test(stored.replaceAll("<link>", "")) && !MARKUP.test(fresh.replaceAll("<link>", ""));
-  if (!unmarked && words(fresh) <= words(stored) && added.length === 0) return undefined;
-  const links = (text: string) => text.match(/https?:\/\/\S+|<link>/g)?.length ?? 0;
-  return [`words ${words(stored)} → ${words(fresh)}`, ...(added.length ? [`adds amounts ${added.join(" ")}`] : []),
-    ...(links(fresh) > links(stored) ? [`links ${links(stored)} → ${links(fresh)}`] : []), ...(unmarked ? ["drops markup"] : [])].join(", ");
-}
-
-/**
- * Read stored mail again by id (all of it, or what was sent since `since`) and report each item whose fresh body says
- * more than the stored one; `apply` also writes that body through the item's event, as the connector would, and the
- * event indexer rewrites the item. Mail since deleted keeps what is stored. Gmail answers 429 to a long run of reads:
- * the reader that got it waits a minute and asks again.
- */
-export async function repairMail(pool: Pool, { since, apply }: { since?: string; apply: boolean }, report: (line: string) => void): Promise<{ read: number; gone: number; richer: number }> {
-  const { rows } = await pool.query<{ ext_id: string }>(
-    "SELECT ext_id FROM memory.items WHERE source = 'gmail' AND ext_id IS NOT NULL AND at >= coalesce($1::timestamptz, '-infinity') ORDER BY at DESC", [since ?? null]);
-  const counts = { read: 0, gone: 0, richer: 0 };
-  let next = 0;
-  await Promise.all(Array.from({ length: READERS }, async () => {
-    for (let row = rows[next++]; row; row = rows[next++]) {
-      let mail: Mail | null | undefined;
-      while (mail === undefined) {
-        mail = await readMail(row.ext_id).catch(async (error: Error) => {
-          if (!/\b429\b/.test(error.message)) throw error;
-          await sleep(60_000);
-          return undefined;
-        });
-      }
-      counts.read++;
-      if (!mail) { counts.gone++; continue; }
-      const event = mailEvent(mail);
-      const stored = (await pool.query<{ body: string }>("SELECT body FROM memory.items WHERE source = 'gmail' AND ext_id = $1", [row.ext_id])).rows[0]?.body;
-      const change = stored === undefined ? undefined : gain(cleanText(itemOfEvent(event)!.body), stored);
-      if (change === undefined) continue;
-      counts.richer++;
-      report(`gmail:${row.ext_id}  ${change}`);
-      if (apply) await insertEvent(pool, { ...event, route: "drop" }, "update");
-    }
-  }));
-  return counts;
-}
-
-export async function repairMailCommand(args: string[]): Promise<void> {
-  const at = args.indexOf("--since");
-  const since = at < 0 ? undefined : args[at + 1];
-  const apply = args.includes("--apply");
-  if (args.length !== (since === undefined ? 0 : 2) + (apply ? 1 : 0) || (since !== undefined && !Number.isFinite(Date.parse(since)))) {
-    throw new Error("usage: repair-mail [--since <date>] [--apply]");
-  }
-  const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL, max: READERS + 1 });
-  try {
-    const { read, gone, richer } = await repairMail(pool, { since, apply }, line => console.log(line));
-    console.log(`repair-mail: ${read} read again, ${gone} no longer in Gmail, ${richer} ${apply ? "rewritten" : "would be rewritten (dry run; --apply writes them)"}`);
-  } finally {
-    await pool.end();
-  }
+/** What a mail's text read again says beyond the stored text (words, money figures, links, markup it drops), and what of
+ *  the stored text it loses (money figures; links, each `<link>` marker counted); undefined when it says nothing more. */
+export function compareBodies(fresh: string, stored: string): { says: string; loses: string[] } | undefined {
+  const [now, was] = [fresh.replace(HEADER, ""), stored.replace(HEADER, "")];
+  if (now === was) return undefined;
+  const [had, has] = [amounts(was), amounts(now)];
+  const added = [...has].filter(each => !had.has(each));
+  const unmarked = MARKUP.test(was.replaceAll("<link>", "")) && !MARKUP.test(now.replaceAll("<link>", ""));
+  if (!unmarked && words(now) <= words(was) && added.length === 0) return undefined;
+  const [before, after] = [was.match(LINK) ?? [], now.match(LINK) ?? []];
+  const unmatched = [...before];
+  for (const link of after) { const at = unmatched.indexOf(link); if (at >= 0) unmatched.splice(at, 1); }
+  const dropped = [...had].filter(each => !has.has(each));
+  return {
+    says: [`words ${words(was)} → ${words(now)}`, ...(added.length ? [`adds amounts ${added.join(" ")}`] : []),
+      ...(after.length > before.length ? [`links ${before.length} → ${after.length}`] : []), ...(unmarked ? ["drops markup"] : [])].join(", "),
+    loses: [...(dropped.length ? [`amounts ${dropped.join(" ")}`] : []), ...(unmatched.length ? [`${unmatched.length} of ${before.length} links`] : [])],
+  };
 }
