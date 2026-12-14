@@ -480,11 +480,22 @@ async function groupHits(pool: Pool, candidates: HitRow[], talk: Map<string, Lin
 const WHO = `CASE WHEN i.from_me THEN ${OWNER_SQL} || coalesce(' to ' || nullif((SELECT string_agg(p.name, ', ') FROM memory.item_people r JOIN memory.people p ON p.id = r.person_id WHERE r.item_id = i.id AND r.role = 'recipient' AND p.kind <> 'self'), ''), '')
   ELSE coalesce((SELECT p.name FROM memory.item_people r JOIN memory.people p ON p.id = r.person_id WHERE r.item_id = i.id AND r.role = 'sender' AND NOT (p.kind = 'person' AND i.source = 'imessage' AND i.sender ~ '^[0-9]{1,6}$') LIMIT 1), i.sender_name, i.sender, '') || coalesce(' to ' || nullif((SELECT string_agg(p.name, ', ') FROM memory.item_people r JOIN memory.people p ON p.id = r.person_id WHERE r.item_id = i.id AND r.role = 'recipient' AND p.kind <> 'self'), ''), '') END`;
 
-/** Exact search reads the item, not its derived chunks or a model's interpretation of the query. */
+/** A phone number's last ten digits when the query is one ("+1 (555) 010-4477"): handles are stored as digits, with or
+ *  without the +1. */
+function phoneDigits(query: string): string | undefined {
+  const digits = query.replace(/[\s().+-]/g, "");
+  return /^1?\d{10}$/.test(digits) ? digits.slice(-10) : undefined;
+}
+
+/** Exact search reads the item, not its derived chunks or a model's interpretation of the query: its text, title, sender
+ *  and recipients, so an address or number that only a header holds is found. */
 async function exactSearch(pool: Pool, input: SearchInput, where: string, sql: Sql, limit: number, includeCodes: boolean): Promise<Omit<SearchResult, "ms">> {
   const pattern = sql.add(`%${input.query.replace(/[\\%_]/g, "\\$&")}%`);
+  const phone = phoneDigits(input.query);
+  const handle = phone ? sql.add(`%${phone}%`) : pattern;
   const { rows } = await pool.query<HitRow>(`WITH matches AS MATERIALIZED (
-      SELECT i.* FROM memory.items i WHERE ${where} AND (i.body ILIKE ${pattern} OR i.title ILIKE ${pattern})
+      SELECT i.* FROM memory.items i WHERE ${where}
+        AND (i.body ILIKE ${pattern} OR i.title ILIKE ${pattern} OR i.sender ILIKE ${handle} OR i.sender_name ILIKE ${pattern} OR i.recipients::text ILIKE ${handle})
       ORDER BY i.at DESC, i.id LIMIT ${CHANNEL_TOP}
     )
     SELECT 0 AS id, i.id AS item_id, 0 AS part, 0 AS start_at, i.body AS text, '' AS context,
@@ -510,8 +521,9 @@ async function renderHits(pool: Pool, entries: HitGroup[], words: string[],
   const results = entries.map(({ row, lines, more, folded }): Result => {
     const { text: document, ...details } = describe(row);
     const text = lines?.find(line => line.id === row.item_id)?.body ?? document;
+    // an exact hit on its sender or recipients alone quotes the item's opening
     const passage = exact === undefined ? quoteWindow(text || row.title, words, QUOTE_CHARS, row.start_at)
-      : exactQuote(text, exact) ?? exactQuote(row.title, exact) ?? { quote: "", start: 0 };
+      : exactQuote(text, exact) ?? exactQuote(row.title, exact) ?? quoteWindow(text || row.title, [], QUOTE_CHARS);
     if (text.length > PAGE_CHARS) offsets.set(row.item_id, passage.start);
     return {
       id: row.item_id, chunk: row.item_id, title: row.title, date: row.at.toISOString(), who: row.who, source: row.source, kind: row.kind,

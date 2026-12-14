@@ -173,6 +173,28 @@ describe.runIf(!!process.env.TEST_DATABASE_URL)("literal search and folded histo
       await pool.query("DELETE FROM memory.items WHERE source = 'chat'");
     }
   });
+
+  it("bug: exact search missed a phone number or address that only the sender or recipients hold", async () => {
+    await pool.query(`INSERT INTO memory.items(id,source,kind,at,title,body,thread,sender,sender_name,recipients,hash,origin) VALUES
+      ('text:bare','imessage','message','2026-01-06T12:00:00Z','','see you at noon','phone','5550104477',null,'["5550104477"]','fixture','event'),
+      ('text:plus','imessage','message','2026-01-06T13:00:00Z','','running late','other','+15550104477',null,'["+15550104477"]','fixture','event'),
+      ('mail:from','gmail','message','2026-01-06T14:00:00Z','Invoice','Your invoice is attached.',null,'Sam Example <Sam@Example.org>',null,'["owner@example.com"]','fixture','event'),
+      ('mail:to','gmail','message','2026-01-06T15:00:00Z','Hello','A short note.',null,'owner@example.com',null,'["Casey <casey@example.net>"]','fixture','event'),
+      ('mail:named','gmail','message','2026-01-06T16:00:00Z','Receipt','Thanks.',null,'billing@example.com','Quill Billing','[]','fixture','event')`);
+    try {
+      for (const query of ["5550104477", "+1 (555) 010-4477", "+15550104477", "555-010-4477"]) {
+        expect((await search(pool, { query, exact: true })).results.map(hit => hit.id)).toEqual(["text:plus", "text:bare"]);
+      }
+      const mail = await search(pool, { query: "sam@example.org", exact: true });
+      expect(mail.results.map(hit => hit.id)).toEqual(["mail:from"]);
+      expect(mail.results[0]!.quote).toBe("Your invoice is attached.");
+      expect((await search(pool, { query: "casey@example.net", exact: true })).results.map(hit => hit.id)).toEqual(["mail:to"]);
+      expect((await search(pool, { query: "quill billing", exact: true })).results.map(hit => hit.id)).toEqual(["mail:named"]);
+      expect((await search(pool, { query: "5550104477", exact: true, source: ["gmail"] })).results).toEqual([]);
+    } finally {
+      await pool.query("DELETE FROM memory.items WHERE id IN ('text:bare','text:plus','mail:from','mail:to','mail:named')");
+    }
+  });
   afterAll(async () => { await pool?.end(); });
 
   it.each(["", " ", "\t\r\n"])("does not treat blank exact query %j as strong evidence", async query => {

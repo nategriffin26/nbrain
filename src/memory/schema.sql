@@ -93,6 +93,8 @@ create index if not exists items_by_at on memory.items (at);
 create index if not exists items_by_event on memory.items (event_id);
 -- search's exact mode (ILIKE on body or title): a full scan of the items took ~2 s.
 create index if not exists items_exact on memory.items using gin (body gin_trgm_ops, title gin_trgm_ops);
+-- and on who sent or received it (a phone number or address no text holds): items_exact_handles, read by the same OR.
+create index if not exists items_exact_handles on memory.items using gin (sender gin_trgm_ops, sender_name gin_trgm_ops, (recipients::text) gin_trgm_ops);
 -- The agent whose part of the record an item is (its pages, its chats, its work items); null for the owner's own record. A
 -- work-scope token reads only its own agent's part beside the work sources (mcp/types.ts reachOf).
 alter table memory.items add column if not exists agent text;
