@@ -326,3 +326,24 @@ describe.runIf(!!process.env.TEST_DATABASE_URL)("literal search and folded histo
     }
   });
 });
+
+describe.runIf(!!process.env.TEST_DATABASE_URL)("fresh channels", () => {
+  it("rank the last two weeks up to now, never a future event", async () => {
+    const { pool } = await freshDatabase("fresh");
+    try {
+      for (const [id, at] of [["recent", "2026-03-01T12:00:00Z"], ["future", "2026-05-15T12:00:00Z"], ["old", "2025-11-01T12:00:00Z"]]) {
+        await pool.query(`INSERT INTO memory.items (id,source,kind,at,title,body,hash,origin) VALUES ($1,'calendar','event',$2,'Cobalt lantern','cobalt lantern fitting','fixture','event')`, [id, at]);
+      }
+      await pool.query(`INSERT INTO memory.chunks (item_id,part,start_at,end_at,heading,people,context,text,embed_hash,embedding)
+        SELECT id,0,0,length(body),title,'','',body,'fixture',$1::halfvec FROM memory.items`, [`[${Array(1024).fill(0.01).join(",")}]`]);
+      fakeModels(call => embedding(call.body.text!, () => Array<number>(1024).fill(0.01)));
+      const found = await search(pool, { query: "cobalt lantern", judge: false, trace: true }, new Date("2026-03-03T12:00:00Z"));
+      expect(found.trace!.channels.fresh).toEqual(["recent"]);
+      expect(found.trace!.channels["fresh meaning"]).toEqual(["recent"]);
+      expect(found.results.map(hit => hit.id)).toContain("future");
+    } finally {
+      restoreFetch();
+      await pool.end();
+    }
+  });
+});

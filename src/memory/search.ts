@@ -76,6 +76,9 @@ const SOURCE_WORDS: [RegExp, string[]][] = [
 ];
 
 const RECENCY = /\b(latest|most recent|newest|recently|last (?:time|one|e-?mail|text|message|mail))\b/i;
+/** Most of what the owner's agent asks about happened in the last few days, and older matches crowd it out of the top:
+ *  without a date or `from` bound, the word and meaning matches of the last FRESH_DAYS rank as channels of their own. */
+const FRESH_DAYS = 14;
 
 class Sql {
   readonly params: unknown[] = [];
@@ -331,16 +334,17 @@ export async function search(pool: Pool, input: SearchInput, now = new Date()): 
       : channel(pool, `SELECT c.id, c.item_id FROM memory.chunks c JOIN memory.items i ON i.id = c.item_id WHERE ${where}${condition} ORDER BY i.at DESC LIMIT ${CHANNEL_TOP}`, local.params);
   };
   // without the query's embedding (failed, or past its deadline) the other channels still answer
-  const meaning = async (): Promise<Ranked[]> => {
-    const vector = await embed([input.query], { query: true }).then(([each]) => each, (error: unknown) => {
-      console.warn(`${new Date().toISOString()} embed: ${error instanceof Error ? error.message : String(error)}`);
-      return undefined;
-    });
-    if (!vector) return [];
+  const vector = embed([input.query], { query: true }).then(([each]) => each, (error: unknown) => {
+    console.warn(`${new Date().toISOString()} embed: ${error instanceof Error ? error.message : String(error)}`);
+    return undefined;
+  });
+  const meaning = async (fresh?: (local: Sql) => string): Promise<Ranked[]> => {
+    const query = await vector;
+    if (!query) return [];
     const local = new Sql();
     local.params.push(...sql.params);
-    const v = local.add(`[${vector.join(",")}]`);
-    return channel(pool, `SELECT id, item_id FROM (SELECT c.id, c.item_id, c.embedding <=> ${v}::halfvec AS d FROM memory.chunks c JOIN memory.items i ON i.id = c.item_id WHERE ${where} ORDER BY d LIMIT ${CHANNEL_TOP}) x ORDER BY d`, local.params);
+    const v = local.add(`[${query.join(",")}]`);
+    return channel(pool, `SELECT id, item_id FROM (SELECT c.id, c.item_id, c.embedding <=> ${v}::halfvec AS d FROM memory.chunks c JOIN memory.items i ON i.id = c.item_id WHERE ${where}${fresh?.(local) ?? ""} ORDER BY d LIMIT ${CHANNEL_TOP}) x ORDER BY d`, local.params);
   };
   const pending: [string, Promise<Ranked[]>][] = [["words", wordChannel(pool, words, where, sql)], ["meaning", meaning()]];
   // each filter the query resolves is a channel of its own; two or more also make one channel of the items that meet them all
@@ -352,6 +356,11 @@ export async function search(pool: Pool, input: SearchInput, now = new Date()): 
   if (filters.length > 1) pending.push(["combined", scoped(local => filters.map(([, condition]) => condition(local)).join(""))]);
   // "the latest Acme email": the best word matches, newest first
   if (RECENCY.test(input.query) && words.length > 0) pending.push(["recent", scoped(local => filters.find(([name]) => name === "source")?.[1](local) ?? "", true)]);
+  if (!date && !input.from) {
+    // what happened in the last FRESH_DAYS up to now; future events stay in the other channels
+    const lately = (local: Sql) => ` AND i.at >= ${local.add(new Date(now.getTime() - FRESH_DAYS * 86_400_000))} AND i.at <= ${local.add(now)}`;
+    pending.push(["fresh", scoped(lately)], ["fresh meaning", meaning(lately)]);
+  }
   // an order number, booking code or phone the query names: what holds it exactly
   const codes = words.filter(word => word.length >= 5 && /\d/.test(word));
   if (codes.length > 0) pending.push(["code", wordChannel(pool, codes, where, sql)]);
