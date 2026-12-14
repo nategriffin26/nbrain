@@ -505,13 +505,15 @@ async function exactSearch(pool: Pool, input: SearchInput, where: string, sql: S
 async function renderHits(pool: Pool, entries: HitGroup[], words: string[],
   describe: (row: HitRow) => Pick<Result, "strength" | "why" | "record" | "context"> & { text: string }, exact?: string): Promise<Result[]> {
   const offsets = new Map<string, number>();
-  const results = entries.map(({ row, lines, more, folded }, index): Result => {
+  let full = 0;
+  const results = entries.map(({ row, lines, more, folded }): Result => {
     const { text: document, ...details } = describe(row);
     const text = lines?.find(line => line.id === row.item_id)?.body ?? document;
-    // the first few hits show enough of their item to answer from: the whole item when it is short, else a wide window
-    const chars = index < FULL_TOP && !lines ? FULL_CHARS : QUOTE_CHARS;
+    // the first FULL_TOP hits that are not conversations show enough of their item to answer from: all of it when it
+    // fits, else a wide window; an exact match only in the title quotes the item's opening, since the title is shown
+    const chars = !lines && full++ < FULL_TOP ? FULL_CHARS : QUOTE_CHARS;
     const passage = exact === undefined ? quoteWindow(text || row.title, words, chars, row.start_at)
-      : exactQuote(text, exact, chars) ?? exactQuote(row.title, exact, chars) ?? { quote: "", start: 0 };
+      : exactQuote(text, exact, chars) ?? quoteWindow(text || row.title, [], chars);
     if (text.length > PAGE_CHARS) offsets.set(row.item_id, passage.start);
     return {
       id: row.item_id, chunk: row.item_id, title: row.title, date: row.at.toISOString(), who: row.who, source: row.source, kind: row.kind,
@@ -533,7 +535,7 @@ async function renderHits(pool: Pool, entries: HitGroup[], words: string[],
 function exactQuote(text: string, query: string, chars = QUOTE_CHARS): { start: number; quote: string } | undefined {
   const match = new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "iu").exec(text);
   if (!match) return undefined;
-  const start = Math.max(0, match.index - Math.round(chars / 5));
+  const start = text.length <= chars ? 0 : Math.max(0, match.index - Math.round(chars / 5));
   const end = Math.max(start + chars, match.index + match[0].length);
   return { start, quote: `${start ? "…" : ""}${cleanText(text.slice(start, end)).replace(/\s+/g, " ").trim()}${end < text.length ? "…" : ""}`.toWellFormed() };
 }

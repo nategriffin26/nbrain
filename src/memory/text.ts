@@ -81,6 +81,8 @@ export function chunkBody(body: string): Chunk[] {
  *  call, and once failed a whole search). */
 export function quoteWindow(text: string, words: readonly string[], chars: number, near = 0): { start: number; quote: string } {
   text = cleanText(text);
+  // a text that fits is quoted whole, from its start
+  if (text.length <= chars) return { start: 0, quote: text.replace(/\s+/g, " ").trim().toWellFormed() };
   const folded = fold(text);
   const lead = Math.round(chars / 5);
   const marks: { at: number; end: number; word: number }[] = [];
