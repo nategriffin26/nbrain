@@ -50,6 +50,8 @@ export interface SearchResult { results: Result[]; nothing_strong?: true; outsid
 
 const RRF_K = 60;
 const CHANNEL_TOP = 100;
+/** How many of the newest matches exact search reads before it reads them all (exactRows). */
+const EXACT_TOP = 400;
 /** How many fused hits the judge reads, in one call (~1.2 s at p90). */
 const JUDGE_TOP = 30;
 const JUDGE_PRIOR = 4;
@@ -412,8 +414,10 @@ async function excludedBy(pool: Pool, input: SearchInput, person: Person[] | und
   }));
 }
 
-/** The eligible items a search reads, as a SQL condition on `i` and its parameters. */
-interface Scope { sql: Sql; where: string }
+/** The eligible items a search reads, as a SQL condition on `i` and its parameters, and `cut`: the person, source and
+ *  date filters again, loosened to what exact search's match can test before matching (memory.items_containing). */
+interface Scope { sql: Sql; where: string; cut: Cut }
+interface Cut { sources?: string[]; from?: Date; to?: Date; dated?: string[]; people?: string[]; mine?: true }
 
 /** One pass's channels fused into one hit per item: `order` best first, `best` each item's chunk and the record that
  *  stands for it, `standsFor` each record's source (null when search may not show that source). */
@@ -465,10 +469,21 @@ export async function search(pool: Pool, input: SearchInput, now = new Date()): 
       if (input.cards.project) card.push(`EXISTS (SELECT 1 FROM unnest(card.projects) project WHERE strpos(lower(project), lower(${sql.add(input.cards.project)})) > 0)`);
       clauses.push(`EXISTS (SELECT 1 FROM memory.cards card WHERE ${card.join(" AND ")})`);
     }
-    if (filtered && person) clauses.push(personSql("i", person, ids => sql.add(ids)));
-    if (filtered && input.source?.length) clauses.push(`i.source = ANY(${sql.add(input.source)})`);
-    if (filtered && (from || to)) clauses.push(`(${[from && `i.at >= ${sql.add(from)}`, to && `i.at < ${sql.add(to)}`].filter(Boolean).join(" AND ")} OR i.id = ANY(${sql.add(windowed)}))`);
-    return { sql, where: clauses.join(" AND ") };
+    const cut: Cut = {};
+    if (filtered && person) {
+      clauses.push(personSql("i", person, ids => sql.add(ids)));
+      if (person[0]?.kind === "self") cut.mine = true;
+      else cut.people = person.map(each => each.id);
+    }
+    if (filtered && input.source?.length) {
+      clauses.push(`i.source = ANY(${sql.add(input.source)})`);
+      cut.sources = input.source;
+    }
+    if (filtered && (from || to)) {
+      clauses.push(`(${[from && `i.at >= ${sql.add(from)}`, to && `i.at < ${sql.add(to)}`].filter(Boolean).join(" AND ")} OR i.id = ANY(${sql.add(windowed)}))`);
+      Object.assign(cut, { from, to, dated: windowed });
+    }
+    return { sql, where: clauses.join(" AND "), cut };
   };
   const filtered = scope(true);
   const wide = outside ? scope(false) : undefined;
@@ -706,23 +721,30 @@ function phoneDigits(query: string): string | undefined {
  *  sender and recipients (memory.items_containing, which reaches their indexes through a reader's row security),
  *  newest first. The match runs once, in its own CTE: as `i.id IN (SELECT memory.items_containing(...))` the planner
  *  could put the call on the inner side of a nested loop and run it (~1 s) again for every item a source or date
- *  filter left, so exact + source x + a December window passed the 15 s statement timeout. */
-async function exactRows(pool: Pool, query: string, { sql, where }: Scope): Promise<HitRow[]> {
-  const local = new Sql();
-  local.params.push(...sql.params);
-  const { rows } = await pool.query<HitRow>(`WITH hits AS MATERIALIZED (
-      SELECT id FROM memory.items_containing(${local.add(query)}, ${local.add(phoneDigits(query) ?? query)}) id
-    ), matches AS MATERIALIZED (
-      SELECT i.* FROM memory.items i WHERE i.id IN (SELECT id FROM hits) AND ${where}
-      ORDER BY i.at DESC, i.id LIMIT ${CHANNEL_TOP}
-    )
-    SELECT 0 AS id, i.id AS item_id, 0 AS part, 0 AS start_at, i.body AS text, '' AS context,
-      coalesce(nullif(i.title, ''), i.thread_title, CASE i.source WHEN 'imessage' THEN 'Texts' ELSE i.source END) AS title,
-      i.at, i.source, i.kind, i.origin, i.url, i.thread, rec.same_as, rec.org, rec.ref, ${WHO} AS who
-    FROM matches i LEFT JOIN LATERAL (
-      SELECT r.same_as, r.org, r.ref FROM memory.records r WHERE r.item_id = i.id AND r.type IN ('order', 'appointment') ORDER BY r.at DESC LIMIT 1
-    ) rec ON true ORDER BY i.at DESC, i.id`, local.params);
-  return rows.map(row => ({ ...row, at: new Date(row.at) }));
+ *  filter left, so exact + source x + a December window passed the 15 s statement timeout. It reads the newest
+ *  EXACT_TOP matches inside the scope's cut first, and every match only when the rest of the scope leaves fewer than
+ *  CHANNEL_TOP of those: matched whole, exact "the" took 11 s. */
+async function exactRows(pool: Pool, query: string, { sql, where, cut }: Scope): Promise<HitRow[]> {
+  const run = async (top?: number) => {
+    const local = new Sql();
+    local.params.push(...sql.params);
+    const { rows } = await pool.query<HitRow & { matched: number }>(`WITH hits AS MATERIALIZED (
+        SELECT id FROM memory.items_containing(${local.add(query)}, ${local.add(phoneDigits(query) ?? query)}, ${local.add(JSON.stringify({ ...cut, top }))}) id
+      ), matches AS MATERIALIZED (
+        SELECT i.* FROM memory.items i WHERE i.id IN (SELECT id FROM hits) AND ${where}
+        ORDER BY i.at DESC, i.id LIMIT ${CHANNEL_TOP}
+      )
+      SELECT 0 AS id, i.id AS item_id, 0 AS part, 0 AS start_at, i.body AS text, '' AS context,
+        coalesce(nullif(i.title, ''), i.thread_title, CASE i.source WHEN 'imessage' THEN 'Texts' ELSE i.source END) AS title,
+        i.at, i.source, i.kind, i.origin, i.url, i.thread, rec.same_as, rec.org, rec.ref, ${WHO} AS who, n.matched
+      FROM (SELECT count(*)::int AS matched FROM hits) n LEFT JOIN matches i ON true LEFT JOIN LATERAL (
+        SELECT r.same_as, r.org, r.ref FROM memory.records r WHERE r.item_id = i.id AND r.type IN ('order', 'appointment') ORDER BY r.at DESC LIMIT 1
+      ) rec ON true ORDER BY i.at DESC, i.id`, local.params);
+    // with no match in scope the one row is the count's, its item columns null
+    return { matched: rows[0]!.matched, rows: rows.filter(row => row.item_id !== null).map(({ matched: _, ...row }) => ({ ...row, at: new Date(row.at) })) };
+  };
+  const newest = await run(EXACT_TOP);
+  return newest.rows.length < CHANNEL_TOP && newest.matched === EXACT_TOP ? (await run()).rows : newest.rows;
 }
 
 /** A ranked chunk and the best quote in its document need not even be on the same page.

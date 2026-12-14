@@ -352,6 +352,26 @@ describe.runIf(!!process.env.TEST_DATABASE_URL)("literal search and folded histo
     }
   });
 
+  it("bug: a common needle was matched across the whole store before any filter, ~11 s for exact \"the\"", async () => {
+    // 450 newer code mails hold the needle; search leaves codes out after matching, so the newest matches alone hold
+    // nothing it can show and it must read on to the older note and text
+    await pool.query(`INSERT INTO memory.items(id,source,kind,at,title,body,hash,origin)
+      SELECT 'quay-code-' || n, 'gmail', 'message', '2026-03-01T00:00:00Z'::timestamptz + n * interval '1 minute', 'Verification code', 'quay 123456', 'fixture', 'event' FROM generate_series(1, 450) n
+      UNION ALL VALUES ('quay-note', 'note', 'message', '2026-02-01T12:00:00Z'::timestamptz, '', 'quay ledger', 'fixture', 'event'),
+        ('quay-text', 'imessage', 'message', '2026-02-02T12:00:00Z'::timestamptz, '', 'quay pier', 'fixture', 'event')`);
+    try {
+      expect((await search(pool, { query: "quay", exact: true })).results.map(hit => hit.id)).toEqual(["quay-text", "quay-note"]);
+      expect((await search(pool, { query: "quay", exact: true, source: ["note", "gmail"], from: "2026-01-15" })).results.map(hit => hit.id)).toEqual(["quay-note"]);
+      // the filters cut the items before matching, and `top` keeps only the newest
+      const containing = async (cut: object) => (await pool.query<{ id: string }>("SELECT id FROM memory.items_containing('quay', 'quay', $1) id", [JSON.stringify(cut)])).rows.map(row => row.id);
+      expect(await containing({ top: 2 })).toEqual(["quay-code-450", "quay-code-449"]);
+      expect(await containing({ sources: ["imessage"] })).toEqual(["quay-text"]);
+      expect((await containing({ from: "2026-02-01T00:00:00Z", to: "2026-02-02T00:00:00Z", dated: ["quay-code-7"] })).sort()).toEqual(["quay-code-7", "quay-note"]);
+    } finally {
+      await pool.query("DELETE FROM memory.items WHERE id LIKE 'quay-%'");
+    }
+  });
+
   it("bug: a caller's filters hid the answer with no sign of it; outside_filters lists what each filter left out", async () => {
     const filters = { person: "Casey Example", source: ["note"], from: "2026-01-02", to: "2026-01-02" };
     const exact = await search(pool, { query: "cerulean hinge", exact: true, ...filters, outside: true });

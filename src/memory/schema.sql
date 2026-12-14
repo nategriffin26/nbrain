@@ -100,22 +100,39 @@ create index if not exists items_exact_handles on memory.items using gin (sender
 -- keeps ILIKE off the trigram indexes above (ILIKE is not leakproof), so this matches as the owner, as
 -- session_parts_containing does, leaves restricted items out itself, and search applies the rest of its eligibility to
 -- the ids. Recipients are matched in their JSON text (through the index) and then one by one, so the punctuation between
--- them never matches.
-create or replace function memory.items_containing(needle text, handle text) returns setof text
+-- them never matches. `cut` holds a looser copy of the caller's filters, applied before matching so a common needle is
+-- not matched across the whole store ("the" holds 120k items: 2.5 s matched whole, 50 ms for X posts since a date):
+-- `sources`; a window `from`/`to`, which also admits the ids in `dated`; `people` (an item linked to one of them) or
+-- `mine` (sent by the owner, or a chat); and `top`, only the newest that many, which search widens when its other
+-- filters leave too few.
+drop function if exists memory.items_containing(text, text);
+create or replace function memory.items_containing(needle text, handle text, cut jsonb default '{}') returns setof text
 language plpgsql stable security definer set search_path = pg_catalog, pg_temp as $$
 declare
 	listed text := to_json(handle)::text;
+	filters text := '';
 begin
+	if cut ? 'sources' then filters := filters || ' and i.source = any($4)'; end if;
+	if cut ? 'from' or cut ? 'to' then
+		filters := filters || ' and (' || concat_ws(' and ', case when cut ? 'from' then 'i.at >= $5' end, case when cut ? 'to' then 'i.at < $6' end)
+			|| ' or i.id = any($7))';
+	end if;
+	if cut ? 'people' then filters := filters || ' and exists (select from memory.item_people p where p.item_id = i.id and p.person_id = any($8))'; end if;
+	if (cut->>'mine')::boolean then filters := filters || ' and (i.from_me or i.source = ''chat'')'; end if;
+	if cut ? 'top' then filters := filters || ' order by i.at desc, i.id limit $9'; end if;
 	return query execute 'select i.id from memory.items i
 		where (i.body ilike $1 or i.title ilike $1 or i.sender_name ilike $1 or i.sender ilike $2
 			or (i.recipients::text ilike $3 and jsonb_typeof(i.recipients) = ''array''
 				and exists (select from jsonb_array_elements_text(i.recipients) r where r ilike $2)))
-		and i.id not in (select memory.restricted_items())'
+		and i.id not in (select memory.restricted_items())' || filters
 	using '%' || replace(replace(replace(needle, '\', '\\'), '%', '\%'), '_', '\_') || '%',
 		'%' || replace(replace(replace(handle, '\', '\\'), '%', '\%'), '_', '\_') || '%',
-		'%' || replace(replace(replace(substr(listed, 2, length(listed) - 2), '\', '\\'), '%', '\%'), '_', '\_') || '%';
+		'%' || replace(replace(replace(substr(listed, 2, length(listed) - 2), '\', '\\'), '%', '\%'), '_', '\_') || '%',
+		array(select jsonb_array_elements_text(cut->'sources')), (cut->>'from')::timestamptz, (cut->>'to')::timestamptz,
+		array(select jsonb_array_elements_text(cut->'dated')), array(select jsonb_array_elements_text(cut->'people')),
+		(cut->>'top')::int;
 end $$;
-revoke execute on function memory.items_containing(text, text) from public;
+revoke execute on function memory.items_containing(text, text, jsonb) from public;
 -- Verification codes: mail and texts holding a one-time code, which search leaves out unless the query asks for one
 -- (search.ts withoutCodes). The partial index keeps their ids at hand; as a regex in each ranked search's join, the
 -- test ran on every item joined, 1.35 s of a 2 s unfiltered word match. code_items reads the index (its predicate is
