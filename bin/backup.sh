@@ -12,6 +12,15 @@ export RESTIC_PASSWORD_FILE="${RESTIC_PASSWORD_FILE:-$BRAIN_HOME/restic-password
 
 stage="$BRAIN_HOME/backup-stage"
 mkdir -p "$stage"
+# Session ingest prunes no archive version while a marker running.<pid> exists here: the dump below records catalog
+# heads that restic must still find on disk. Each run has its own marker; the next run clears those of killed runs.
+for stale in "$stage"/running.*; do
+  [ -e "$stale" ] || continue
+  ps -o command= -p "${stale##*.}" 2>/dev/null | grep -q "backup.sh" || rm -f "$stale"
+done
+marker="$stage/running.$$"
+: >"$marker"
+trap 'rm -f "$marker"' EXIT
 # --rsyncable (GNU gzip from Homebrew, first on PATH; macOS gzip lacks it) keeps unchanged data byte-identical between
 # dumps, so restic stores only what changed.
 docker exec "$PG_CONTAINER" pg_dumpall -U "$(echo "$DATABASE_URL" | sed -E 's#^[a-z]+://([^:]+):.*#\1#')" | gzip --rsyncable >"$stage/postgres.sql.gz.tmp"

@@ -1,3 +1,4 @@
+import { dirname, join } from "node:path";
 import type { Pool } from "pg";
 import { archiveSessions, pruneSupersededArchives, readArchivedSession, type ArchiveOptions } from "./archive.js";
 import { redactTexts, RedactionError } from "./redact.js";
@@ -163,9 +164,10 @@ export async function ingestSessions(pool: Pool, options: ArchiveOptions): Promi
     }
     await retainLiveRuns(pool);
     await resolveSessionRoots(pool, parents);
-    const { rows: heads } = await pool.query<{ archive_path: string; updated_at: Date }>("SELECT archive_path,updated_at FROM memory.sessions");
-    const pruned = await pruneSupersededArchives(heads.map(head => ({ archivePath: head.archive_path, changedAt: new Date(head.updated_at) })));
-    if (pruned.pruned) console.info(`sessions: pruned ${pruned.pruned} redundant versions (${pruned.bytes} bytes)`);
+    const { rows: heads } = await pool.query<{ archive_path: string }>("SELECT archive_path FROM memory.sessions");
+    const pruned = await pruneSupersededArchives(heads.map(head => ({ archivePath: head.archive_path })), join(dirname(options.archiveRoot), "backup-stage"));
+    if (pruned.backup) console.info("sessions: a backup is running; nothing pruned");
+    else if (pruned.pruned) console.info(`sessions: pruned ${pruned.pruned} redundant versions (${pruned.bytes} bytes)`);
     if (failures) {
       const error = new Error(`${failures} session sources failed; ${count} projected. Failed sources remain retryable.`);
       throw error;

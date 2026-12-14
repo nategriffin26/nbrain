@@ -1,8 +1,9 @@
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, open, readFile, readdir, stat, unlink } from "node:fs/promises";
+import { createReadStream } from "node:fs";
+import { mkdir, open, readFile, readdir, unlink } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
-import { zstdCompress, zstdDecompress } from "node:zlib";
+import { createZstdDecompress, zstdCompress, zstdDecompress } from "node:zlib";
 import { discoverSessionSources, parseSession } from "./sources.js";
 import type { SessionSource, SessionSourceOptions } from "./sources.js";
 import type { ArchivedSession, SessionHarness, SessionTranscript } from "./types.js";
@@ -93,22 +94,22 @@ export async function* archiveSessions(options: ArchiveOptions, isCurrent?: (sou
   }
 }
 
-/** Call after ingest with all catalog heads, without a concurrent catalog writer. A superseded version goes once its
- *  bytes exactly prefix the latest verified version, without waiting for the session to idle. While a session changed
- *  in the last day, only its versions written in that day are checked: its older divergent history (a busy Dross
- *  thread holds over a thousand versions) is read once the session idles, not on every tick. */
-export async function pruneSupersededArchives(
-  heads: ReadonlyArray<{ archivePath: string; changedAt: Date }>,
-  now: Date = new Date(),
-): Promise<{ pruned: number; bytes: number }> {
+/** A divergent version usually differs within its first lines; comparing this much of both rejects it cheaply. */
+const OPENING_BYTES = 64 * 1024;
+
+/** Call after ingest with all catalog heads, without a concurrent catalog writer. A version goes as soon as its bytes
+ *  exactly prefix the latest verified version, however busy the session is, except while `backupStage` holds a
+ *  `running.<pid>` marker: a backup dumps the catalog and then copies the archive, so every head it dumped must stay
+ *  until it ends. */
+export async function pruneSupersededArchives(heads: ReadonlyArray<{ archivePath: string }>, backupStage: string): Promise<{ pruned: number; bytes: number; backup?: true }> {
+  const counts = { pruned: 0, bytes: 0 };
+  // A stage that can't be read counts as a running backup.
+  const backups = await readdir(backupStage).then(names => names.some(name => name.startsWith("running.")), error => error?.code !== "ENOENT");
+  if (backups) return { ...counts, backup: true };
   const latestPaths = new Set(heads.map(head => resolve(head.archivePath)));
   const versionName = /^(.+)\.([a-f0-9]{64})(?:\.[a-f0-9-]+)?\.jsonl\.zst$/;
-  const dayAgo = now.getTime() - 24 * 60 * 60 * 1000;
-  const counts = { pruned: 0, bytes: 0 };
   const versionsByHarness = new Map<string, Map<string, Array<{ path: string; digest: string }>>>();
   for (const head of heads) {
-    if (!Number.isFinite(head.changedAt.getTime())) continue;
-    const active = head.changedAt.getTime() > dayAgo;
     const latestPath = resolve(head.archivePath);
     const latestName = versionName.exec(basename(latestPath));
     if (!latestName) continue;
@@ -132,14 +133,13 @@ export async function pruneSupersededArchives(
         }
       }
     }
+    let latestOpening: Buffer | undefined;
     for (const candidate of versionsBySession.get(latestName[1]!) ?? []) {
-      if (active) {
-        // archive files are written once, so their mtime is when the version was archived
-        const written = await stat(candidate.path).then(info => info.mtimeMs, () => undefined);
-        if (written === undefined || written <= dayAgo) continue;
-      }
       let latest: Buffer, older: Buffer, compressedBytes: number;
       try {
+        latestOpening ??= await opening(latestPath);
+        const olderOpening = await opening(candidate.path);
+        if (!olderOpening.equals(latestOpening.subarray(0, olderOpening.length))) continue;
         // Re-read and hash immediately before each removal; a previous prefix verdict is never reused.
         latest = await decompress(await readFile(latestPath));
         const compressed = await readFile(candidate.path);
@@ -160,4 +160,24 @@ export async function pruneSupersededArchives(
     }
   }
   return counts;
+}
+
+/** The first OPENING_BYTES of an archive version's raw bytes (all of them when it is shorter). */
+async function opening(path: string): Promise<Buffer> {
+  const source = createReadStream(path);
+  const raw = source.pipe(createZstdDecompress());
+  source.once("error", error => raw.destroy(error));
+  const chunks: Buffer[] = [];
+  let length = 0;
+  try {
+    for await (const chunk of raw as AsyncIterable<Buffer>) {
+      chunks.push(chunk);
+      length += chunk.length;
+      if (length >= OPENING_BYTES) break;
+    }
+  } finally {
+    raw.destroy();
+    source.destroy();
+  }
+  return Buffer.concat(chunks).subarray(0, OPENING_BYTES);
 }

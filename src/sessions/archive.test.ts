@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { appendFile, mkdir, mkdtemp, readFile, readdir, rename, stat, utimes, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { zstdCompressSync, zstdDecompressSync } from "node:zlib";
@@ -229,7 +229,7 @@ describe("archiveSessions", () => {
 });
 
 describe("pruneSupersededArchives", () => {
-  const now = new Date("2026-11-03T00:00:00Z");
+  const stage = (options: ArchiveOptions) => join(dirname(options.archiveRoot), "backup-stage");
 
   it("removes verified append-only predecessors as soon as they are superseded", async () => {
     const { options, sourcePath } = await fixture();
@@ -240,24 +240,41 @@ describe("pruneSupersededArchives", () => {
     const secondBytes = (await stat(second!.archivePath)).size;
     await appendFile(sourcePath, line(prompt("third", "Third request")));
     const [latest] = await collect(options);
-    const written = new Date(now.getTime() - 60_000);
-    for (const each of [first!, second!]) await utimes(each.archivePath, written, written);
-    expect(await pruneSupersededArchives([{ archivePath: latest!.archivePath, changedAt: now }], now)).toEqual({ pruned: 2, bytes: firstBytes + secondBytes });
+    expect(await pruneSupersededArchives([{ archivePath: latest!.archivePath }], stage(options))).toEqual({ pruned: 2, bytes: firstBytes + secondBytes });
     await expect(stat(first!.archivePath)).rejects.toMatchObject({ code: "ENOENT" });
     await expect(stat(second!.archivePath)).rejects.toMatchObject({ code: "ENOENT" });
     expect((await readArchivedSession(latest!.archivePath, "omp", sourcePath)).parts).toHaveLength(3);
     expect(await readFile(sourcePath, "utf8")).toContain("Third request");
   });
 
-  it("checks an active session's versions from before the last day only once it idles", async () => {
+  it("prunes nothing while a backup's marker exists, since the backup's dump may name a superseded version", async () => {
     const { options, sourcePath } = await fixture();
     const [first] = await collect(options);
     await appendFile(sourcePath, line(prompt("second", "Second request")));
     const [latest] = await collect(options);
-    const old = new Date(now.getTime() - 86400000 - 60_000);
-    await utimes(first!.archivePath, old, old);
-    expect(await pruneSupersededArchives([{ archivePath: latest!.archivePath, changedAt: now }], now)).toEqual({ pruned: 0, bytes: 0 });
-    expect(await pruneSupersededArchives([{ archivePath: latest!.archivePath, changedAt: new Date(now.getTime() - 86400000) }], now)).toMatchObject({ pruned: 1 });
+    await mkdir(stage(options), { recursive: true });
+    await writeFile(join(stage(options), "postgres.sql.gz"), "");
+    await writeFile(join(stage(options), "running.12345"), "");
+    expect(await pruneSupersededArchives([{ archivePath: latest!.archivePath }], stage(options))).toEqual({ pruned: 0, bytes: 0, backup: true });
+    expect((await stat(first!.archivePath)).size).toBeGreaterThan(0);
+    await rm(join(stage(options), "running.12345"));
+    expect(await pruneSupersededArchives([{ archivePath: latest!.archivePath }], stage(options))).toMatchObject({ pruned: 1 });
+  });
+
+  it("judges a version longer than the compared opening by all of its bytes", async () => {
+    const { options, sourcePath } = await fixture();
+    const long = "x".repeat(100_000);
+    await writeFile(sourcePath, line(header) + line(prompt("first", long)));
+    const [prefix] = await collect(options);
+    await appendFile(sourcePath, line(prompt("second", "Second")));
+    const [divergent] = await collect(options);
+    await writeFile(sourcePath, line(header) + line(prompt("first", `${long.slice(0, 90_000)}y${long.slice(90_001)}`)) + line(prompt("second", "Second")) + line(prompt("third", "Third")));
+    const [latest] = await collect(options);
+    expect(await pruneSupersededArchives([{ archivePath: latest!.archivePath }], stage(options))).toEqual({ pruned: 0, bytes: 0 });
+    expect((await stat(prefix!.archivePath)).size).toBeGreaterThan(0);
+    expect((await stat(divergent!.archivePath)).size).toBeGreaterThan(0);
+    expect(await pruneSupersededArchives([{ archivePath: divergent!.archivePath }], stage(options))).toMatchObject({ pruned: 1 });
+    await expect(stat(prefix!.archivePath)).rejects.toMatchObject({ code: "ENOENT" });
   });
 
   it("keeps divergent and rewritten histories even when they are smaller than the latest", async () => {
@@ -265,7 +282,7 @@ describe("pruneSupersededArchives", () => {
     const [divergent] = await collect(options);
     await writeFile(sourcePath, line(header) + line(prompt("replacement", "A different and longer request than the first")) + line(prompt("extra", "Extra")));
     const [latest] = await collect(options);
-    expect(await pruneSupersededArchives([{ archivePath: latest!.archivePath, changedAt: new Date("2026-11-01T00:00:00Z") }], now)).toEqual({ pruned: 0, bytes: 0 });
+    expect(await pruneSupersededArchives([{ archivePath: latest!.archivePath }], stage(options))).toEqual({ pruned: 0, bytes: 0 });
     expect((await readArchivedSession(divergent!.archivePath, "omp", sourcePath)).parts[0]!.text).toBe("Initial request");
   });
 
@@ -274,8 +291,7 @@ describe("pruneSupersededArchives", () => {
     const [first] = await collect(options);
     await appendFile(sourcePath, line(prompt("second", "Second")));
     const [latest] = await collect(options);
-    const changedAt = new Date("2026-11-01T00:00:00Z");
-    expect(await pruneSupersededArchives([{ archivePath: first!.archivePath, changedAt }, { archivePath: latest!.archivePath, changedAt }], now)).toEqual({ pruned: 0, bytes: 0 });
+    expect(await pruneSupersededArchives([{ archivePath: first!.archivePath }, { archivePath: latest!.archivePath }], stage(options))).toEqual({ pruned: 0, bytes: 0 });
     expect((await stat(first!.archivePath)).size).toBeGreaterThan(0);
   });
 
@@ -285,7 +301,7 @@ describe("pruneSupersededArchives", () => {
     await appendFile(sourcePath, line(prompt("second", "Second")));
     const [latest] = await collect(options);
     await writeFile(latest!.archivePath, zstdCompressSync(Buffer.concat([bytes, Buffer.from("Unverified extension")])));
-    expect(await pruneSupersededArchives([{ archivePath: latest!.archivePath, changedAt: new Date("2026-11-01T00:00:00Z") }], now)).toEqual({ pruned: 0, bytes: 0 });
+    expect(await pruneSupersededArchives([{ archivePath: latest!.archivePath }], stage(options))).toEqual({ pruned: 0, bytes: 0 });
     expect((await stat(first!.archivePath)).size).toBeGreaterThan(0);
   });
 });
