@@ -98,7 +98,8 @@ async function scoped(agent: Agent, asked: unknown): Promise<{ reach?: Reach; so
 
 async function searchScoped(agent: Agent, args: Record<string, unknown>) {
   if (args.private === true && !has(agent, "life")) throw new ScopeError(`Not in ${agent.name}'s scope: private items need life scope.`);
-  return search(reader, { ...(args as unknown as SearchInput), ...(await scoped(agent, args.source)), limit: Math.min(Number(args.limit ?? 10), 30), trace: false });
+  // an agent's filters are guesses: report what they left out beside the results
+  return search(reader, { ...(args as unknown as SearchInput), ...(await scoped(agent, args.source)), limit: Math.min(Number(args.limit ?? 10), 30), trace: false, outside: true });
 }
 
 /** An item's source and mark, to check a token's reach before opening it. */

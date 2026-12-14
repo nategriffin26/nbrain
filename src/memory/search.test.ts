@@ -107,8 +107,9 @@ it.runIf(!!process.env.TEST_DATABASE_URL)("omits replaced and correction-retract
 
 describe.runIf(!!process.env.TEST_DATABASE_URL)("literal search and folded history", () => {
   let pool: pg.Pool;
+  let url: string;
   beforeAll(async () => {
-    ({ pool } = await freshDatabase("exact"));
+    ({ pool, url } = await freshDatabase("exact"));
     const items = [
       ["literal", "note", "2026-01-02T12:00:00Z", "", "The rate is 50%_off [a+b].\\done", null],
       ["wildcard", "note", "2026-01-03T12:00:00Z", "", "The rate is 500Xoff aaabXdone", null],
@@ -156,6 +157,212 @@ describe.runIf(!!process.env.TEST_DATABASE_URL)("literal search and folded histo
     }
     const org = await search(pool, { query: "cerulean", person: "Forge", exact: true });
     expect(org.results.map(hit => hit.id)).toEqual(["text-two"]);
+  });
+
+  it("bug: the owner's message in a bot chat turn (stored as the bot's) matched no owner person filter", async () => {
+    // A chat turn is one item: the owner's message, then the bot's answer, sent as the bot.
+    await pool.query(`INSERT INTO memory.items(id,source,kind,at,title,body,thread,sender,hash,origin) VALUES
+      ('chat:asked','chat','message','2026-01-06T12:00:00Z','Bot','Alex: saffron kiln plans\n\nBot: noted','dr-1','Bot','fixture','event'),
+      ('chat:again','chat','message','2026-01-06T13:00:00Z','Bot','Bot: done\n\nalex example: saffron kiln again','dr-1','Bot','fixture','event'),
+      ('chat:report','chat','message','2026-01-06T14:00:00Z','Bot','Bot: saffron kiln report. Alex: asked earlier','dr-1','Bot','fixture','event')`);
+    try {
+      const found = await search(pool, { query: "saffron kiln", exact: true, person: "Alex", source: ["chat"] });
+      expect(found.results.map(hit => hit.id)).toEqual(["chat:again", "chat:asked"]);
+      const daily = await changes(pool, { since: "2026-01-06", person: "Alex", source: ["chat"] }, new Date("2026-01-07"));
+      expect(daily.counts).toEqual({ chat: 2 });
+    } finally {
+      await pool.query("DELETE FROM memory.items WHERE source = 'chat'");
+    }
+  });
+
+  it("bug: exact search missed a phone number or address that only the sender or recipients hold", async () => {
+    await pool.query(`INSERT INTO memory.items(id,source,kind,at,title,body,thread,sender,sender_name,recipients,hash,origin) VALUES
+      ('text:bare','imessage','message','2026-01-06T12:00:00Z','','see you at noon','phone','5550104477',null,'["5550104477"]','fixture','event'),
+      ('text:plus','imessage','message','2026-01-06T13:00:00Z','','running late','other','+15550104477',null,'["+15550104477"]','fixture','event'),
+      ('mail:from','gmail','message','2026-01-06T14:00:00Z','Invoice','Your invoice is attached.',null,'Sam Example <Sam@Example.org>',null,'["owner@example.com"]','fixture','event'),
+      ('mail:to','gmail','message','2026-01-06T15:00:00Z','Hello','A short note.',null,'owner@example.com',null,'["Casey <casey@example.net>"]','fixture','event'),
+      ('mail:named','gmail','message','2026-01-06T16:00:00Z','Receipt','Thanks.',null,'billing@example.com','Quill Billing','[]','fixture','event')`);
+    try {
+      for (const query of ["5550104477", "+1 (555) 010-4477", "+15550104477", "555-010-4477"]) {
+        expect((await search(pool, { query, exact: true })).results.map(hit => hit.id)).toEqual(["text:plus", "text:bare"]);
+      }
+      const mail = await search(pool, { query: "sam@example.org", exact: true });
+      expect(mail.results.map(hit => hit.id)).toEqual(["mail:from"]);
+      expect(mail.results[0]!.quote).toBe("Your invoice is attached.");
+      expect((await search(pool, { query: "casey@example.net", exact: true })).results.map(hit => hit.id)).toEqual(["mail:to"]);
+      expect((await search(pool, { query: "quill billing", exact: true })).results.map(hit => hit.id)).toEqual(["mail:named"]);
+      expect((await search(pool, { query: "5550104477", exact: true, source: ["gmail"] })).results).toEqual([]);
+    } finally {
+      await pool.query("DELETE FROM memory.items WHERE id IN ('text:bare','text:plus','mail:from','mail:to','mail:named')");
+    }
+  });
+
+  it("bug: a phone number's last four digits read as a request for verification codes, so a lookup by number showed them", async () => {
+    await pool.query(`INSERT INTO memory.items(id,source,kind,at,title,body,thread,sender,recipients,hash,origin) VALUES
+      ('text:hello','imessage','message','2026-01-06T12:00:00Z','','see you at noon','phone','5550104477','["5550104477"]','fixture','event'),
+      ('text:code','imessage','message','2026-01-06T13:00:00Z','','Your login code is 482913','codes','5550104477','["5550104477"]','fixture','event');
+      INSERT INTO memory.chunks(item_id,part,start_at,end_at,heading,people,context,text,embed_hash,embedding)
+      SELECT id,0,0,length(body),title,'','',body,'fixture',array_fill(0.01::real,ARRAY[1024])::halfvec FROM memory.items WHERE id IN ('text:hello','text:code')`);
+    fakeModels(vectors);
+    try {
+      for (const query of ["555-010-4477", "+1 (555) 010-4477", "(555) 010-4477"]) {
+        expect((await search(pool, { query, exact: true })).results.map(hit => hit.id)).toEqual(["text:hello"]);
+        expect((await search(pool, { query, exact: true, source: ["saved"], outside: true })).outside_filters?.map(hit => hit.id)).toEqual(["text:hello"]);
+        expect((await search(pool, { query, judge: false, limit: 30 })).results.map(hit => hit.id)).not.toContain("text:code");
+      }
+      // asking for the code still finds it
+      expect((await search(pool, { query: "login code", exact: true })).results.map(hit => hit.id)).toEqual(["text:code"]);
+      expect((await search(pool, { query: "482913", exact: true })).results.map(hit => hit.id)).toEqual(["text:code"]);
+    } finally {
+      restoreFetch();
+      await pool.query("DELETE FROM memory.items WHERE id IN ('text:hello','text:code')");
+    }
+  });
+
+  it("bug: a record search found brought back the item it was read from, even an item search may not show", async () => {
+    // a record read from a verification text: the record is no code, but it stands for the text
+    await pool.query(`INSERT INTO memory.items(id,source,kind,at,title,body,thread,sender,meta,hash,origin) VALUES
+      ('text:login','imessage','message','2026-01-06T13:00:00Z','','Your login code is 482913','codes','5550104477','{}','fixture','event'),
+      ('r-login','record','record','2026-01-06T13:00:00Z','Saffron portal login','Saffron portal login','',null,'{"item":"text:login"}','fixture','event');
+      INSERT INTO memory.chunks(item_id,part,start_at,end_at,heading,people,context,text,embed_hash,embedding)
+      SELECT id,0,0,length(body),title,'','',body,'fixture',array_fill(0.01::real,ARRAY[1024])::halfvec FROM memory.items WHERE id IN ('text:login','r-login')`);
+    fakeModels(vectors);
+    try {
+      const found = await search(pool, { query: "saffron portal", judge: false, limit: 30 });
+      expect(found.results.map(hit => hit.id)).not.toContain("text:login");
+      expect(found.results.map(hit => hit.id)).not.toContain("r-login");
+      const outside = await search(pool, { query: "saffron portal", source: ["saved"], judge: false, outside: true });
+      expect(outside.outside_filters?.map(hit => hit.id) ?? []).not.toContain("text:login");
+      // asked for, the code comes back by its record
+      expect((await search(pool, { query: "saffron portal login code", judge: false, limit: 30 })).results.map(hit => hit.id)).toContain("text:login");
+    } finally {
+      restoreFetch();
+      await pool.query("DELETE FROM memory.items WHERE id IN ('text:login','r-login')");
+    }
+  });
+
+  it("bug: exact search matched the punctuation between recipients, and a reader's row security kept it off the handle index", async () => {
+    await pool.query(`INSERT INTO memory.items(id,source,kind,at,title,body,sender,recipients,meta,hash,origin) VALUES
+      ('mail:pair','gmail','message','2026-01-06T12:00:00Z','Plans','A short note.','owner@example.com','["a@example.net", "Bo \\"B\\" <b@example.net>"]','{}','fixture','event'),
+      ('note:cobalt','note','note','2026-01-06T13:00:00Z','','cobalt ledger entry',null,'[]','{}','fixture','event'),
+      ('page:cobalt','note','note','2026-01-06T14:00:00Z','','cobalt ledger draft',null,'[]','{}','fixture','page')`);
+    // the reader role memory-mcp searches as: row security on, ILIKE kept off the trigram indexes
+    const reader = new pg.Pool({ connectionString: url, options: "-c role=memory_reader" });
+    try {
+      for (const query of ["[]", '", "', '"]']) expect((await search(pool, { query, exact: true })).results).toEqual([]);
+      for (const db of [pool, reader]) {
+        expect((await search(db, { query: "b@example.net", exact: true })).results.map(hit => hit.id)).toEqual(["mail:pair"]);
+        expect((await search(db, { query: 'Bo "B"', exact: true })).results.map(hit => hit.id)).toEqual(["mail:pair"]);
+        // an uncited page is restricted
+        expect((await search(db, { query: "cobalt ledger", exact: true })).results.map(hit => hit.id)).toEqual(["note:cobalt"]);
+      }
+    } finally {
+      await reader.end();
+      await pool.query("DELETE FROM memory.items WHERE id IN ('mail:pair','note:cobalt','page:cobalt')");
+    }
+  });
+
+  it("bug: from/to read only when a mail was sent, so a bill sent earlier but due in the window was left out", async () => {
+    await pool.query(`INSERT INTO memory.items(id,source,kind,at,title,body,meta,hash,origin) VALUES
+      ('bill-due','gmail','message','2026-01-01T12:00:00Z','Kiln power bill','Kiln power bill, due Jan 10','{}','fixture','event'),
+      ('bill-paid','gmail','message','2026-01-01T13:00:00Z','Kiln power bill','Kiln power bill, due Jan 5','{}','fixture','event'),
+      ('bill-later','gmail','message','2026-01-01T14:00:00Z','Kiln power bill','Kiln power bill, due Jan 20','{}','fixture','event'),
+      ('bill-retracted','gmail','message','2026-01-01T17:00:00Z','Kiln power bill','Kiln power bill','{}','fixture','event'),
+      ('bill-marked','gmail','message','2026-01-01T11:00:00Z','Kiln power bill','Kiln power bill','{}','fixture','event'),
+      ('kiln-notice','gmail','message','2026-01-01T15:00:00Z','Kiln power notice','Kiln power notice','{}','fixture','event'),
+      ('booking-mail','gmail','message','2026-01-01T16:00:00Z','Kiln power visit','Kiln power visit booked','{}','fixture','event'),
+      ('r-visit','record','record','2026-01-01T16:00:00Z','Kiln power visit','Kiln power visit, appointment','{"item":"booking-mail"}','fixture','event');
+      INSERT INTO memory.records(id,item_id,type,at,due_at,start_at,extractor,superseded_by) VALUES
+      ('rec:bill-due','bill-due','bill','2026-01-01T12:00:00Z','2026-01-10T06:00:00Z',null,'test',null),
+      ('rec:bill-paid','bill-paid','bill','2026-01-01T13:00:00Z','2026-01-05T06:00:00Z',null,'test',null),
+      ('rec:bill-later','bill-later','bill','2026-01-01T14:00:00Z','2026-01-20T06:00:00Z',null,'test',null),
+      ('r-visit','booking-mail','appointment','2026-01-01T16:00:00Z',null,'2026-01-11T15:00:00Z','test',null),
+      -- a due date a correction retracted, or on a record marked private, dates nothing
+      ('rec:bill-retracted','bill-retracted','bill','2026-01-01T17:00:00Z','2026-01-10T06:00:00Z',null,'test','correction:9'),
+      ('rec:bill-marked','bill-marked','bill','2026-01-01T11:00:00Z','2026-01-10T06:00:00Z',null,'test',null);
+      INSERT INTO memory.private(target,by) VALUES ('rec:bill-marked','test');
+      INSERT INTO memory.chunks(item_id,part,start_at,end_at,heading,people,context,text,embed_hash,embedding)
+      SELECT id,0,0,length(body),title,'','',body,'fixture',array_fill(0.01::real,ARRAY[1024])::halfvec
+      FROM memory.items WHERE id IN ('bill-due','bill-paid','bill-later','bill-retracted','bill-marked','kiln-notice','booking-mail','r-visit')`);
+    fakeModels(vectors);
+    try {
+      const window = { from: "2026-01-09", to: "2026-01-12" };
+      expect((await search(pool, { query: "kiln power", exact: true, ...window })).results.map(hit => hit.id)).toEqual(["booking-mail", "r-visit", "bill-due"]);
+      const ranked = await search(pool, { query: "kiln power", judge: false, ...window });
+      expect(Object.fromEntries(ranked.results.map(hit => [hit.id, hit.strength]))).toEqual({ "bill-due": "strong", "booking-mail": "strong" });
+      expect((await search(pool, { query: "kiln power", exact: true, from: "2026-01-02" })).results.map(hit => hit.id)).toEqual(["booking-mail", "r-visit", "bill-later", "bill-paid", "bill-due"]);
+      // a bill mailed before the window and due after it fails both bounds
+      const outside = await search(pool, { query: "kiln power", exact: true, ...window, outside: true });
+      expect(outside.outside_filters?.map(({ id, excluded_by }) => ({ id, excluded_by }))).toEqual([
+        { id: "bill-retracted", excluded_by: ["from"] }, { id: "kiln-notice", excluded_by: ["from"] }, { id: "bill-later", excluded_by: ["from", "to"] }, { id: "bill-paid", excluded_by: ["from"] },
+        { id: "bill-marked", excluded_by: ["from"] },
+      ]);
+      // a query naming the day ranks and judges the booking by its appointment, not by when it was mailed
+      const named = await search(pool, { query: "kiln power visit January 11", judge: false }, new Date("2026-01-08T12:00:00Z"));
+      expect(named.results[0]).toMatchObject({ id: "booking-mail", strength: "strong" });
+      expect(named.results[0]!.why).toContain("date");
+      const due = strengths(await search(pool, { query: "kiln power bill January 10", judge: false }, new Date("2026-01-08T12:00:00Z")));
+      expect(due).toMatchObject({ "bill-due": "strong", "bill-retracted": "weak", "bill-marked": "weak" });
+    } finally {
+      restoreFetch();
+      await pool.query("DELETE FROM memory.private WHERE target = 'rec:bill-marked'");
+      await pool.query("DELETE FROM memory.items WHERE id IN ('bill-due','bill-paid','bill-later','bill-retracted','bill-marked','kiln-notice','booking-mail','r-visit')");
+    }
+  });
+
+  it("bug: a caller's filters hid the answer with no sign of it; outside_filters lists what each filter left out", async () => {
+    const filters = { person: "Casey Example", source: ["note"], from: "2026-01-02", to: "2026-01-02" };
+    const exact = await search(pool, { query: "cerulean hinge", exact: true, ...filters, outside: true });
+    expect(exact.results.map(hit => hit.id)).toEqual(["phrase-new"]);
+    expect(exact.outside_filters?.map(({ id, excluded_by }) => ({ id, excluded_by }))).toEqual([
+      { id: "window", excluded_by: ["to"] },
+      { id: "wrong-source", excluded_by: ["person", "source"] },
+      { id: "text-two", excluded_by: ["source"] },
+      { id: "phrase-old", excluded_by: ["person", "from"] },
+    ]);
+    expect(exact.outside_filters![0]).toMatchObject({ source: "note", title: "note", quote: expect.stringContaining("FIRST cerulean hinge") });
+    expect((await search(pool, { query: "cerulean hinge", exact: true, ...filters })).outside_filters).toBeUndefined();
+    expect((await search(pool, { query: "cerulean hinge", exact: true, outside: true })).outside_filters).toBeUndefined();
+    const nobody = await search(pool, { query: "cerulean hinge", exact: true, person: "Nobody Here", outside: true });
+    expect(nobody).toMatchObject({ results: [], nothing_strong: true });
+    expect(nobody.outside_filters?.map(hit => hit.excluded_by)).toEqual([["person"], ["person"], ["person"], ["person"], ["person"]]);
+
+    const asked: string[] = [];
+    fakeModels(call => {
+      if (call.model !== "@cf/cloudflare/clef") return vectors(call);
+      asked.push(call.body.state!.query);
+      return clef(Object.fromEntries(Object.keys(call.body.state!.results).map(n => [`r${n}`, 0.9])));
+    });
+    try {
+      const ranked = await search(pool, { query: "cerulean hinge", source: ["note"], limit: 30, outside: true });
+      expect(asked).toHaveLength(1);
+      const shown = new Set(ranked.results.map(hit => hit.id));
+      expect(ranked.results.every(hit => hit.source === "note")).toBe(true);
+      expect(ranked.outside_filters?.map(hit => hit.id)).toContain("wrong-source");
+      expect(ranked.outside_filters!.every(hit => !shown.has(hit.id) && hit.source !== "note" && hit.excluded_by.join() === "source")).toBe(true);
+    } finally {
+      restoreFetch();
+    }
+  });
+
+  it("bug: the outside pass embedded the query a second time and lost the chunk that opens its quote", async () => {
+    const body = "a".repeat(8100) + " below the fold " + "x".repeat(1200) + " indigo turbine " + "b".repeat(8000);
+    await pool.query(`INSERT INTO memory.items(id,source,kind,at,title,body,hash,origin) VALUES ('saved:manual','saved','doc','2026-01-04','Manual',$1,'fixture','event')`, [body]);
+    await pool.query(`INSERT INTO memory.chunks (item_id,part,start_at,end_at,heading,people,context,text,embed_hash,embedding)
+      SELECT id,n,n*1500,(n+1)*1500,'Manual','','',substr(body,n*1500+1,1500),'fixture',array_fill(0.01::real,ARRAY[1024])::halfvec
+      FROM memory.items, generate_series(0,11) n WHERE id='saved:manual'`);
+    let embeds = 0;
+    fakeModels(call => { embeds++; return vectors(call); });
+    try {
+      const result = await search(pool, { query: "indigo turbine", source: ["note"], judge: false, outside: true });
+      expect(embeds).toBe(1);
+      const hit = result.outside_filters!.find(each => each.id === "saved:manual")!;
+      expect(hit.chunk).toMatch(/^saved:manual#\d+$/);
+      expect((await readItem(pool, hit.chunk)).text).toContain(hit.quote.replace(/^…|…$/g, ""));
+    } finally {
+      restoreFetch();
+      await pool.query("DELETE FROM memory.items WHERE id='saved:manual'");
+    }
   });
   afterAll(async () => { await pool?.end(); });
 
@@ -323,6 +530,75 @@ describe.runIf(!!process.env.TEST_DATABASE_URL)("literal search and folded histo
       expect(Object.values(strengths(result)).filter(strength => strength === "strong")).toHaveLength(1);
     } finally {
       restoreFetch();
+    }
+  });
+
+  it("leaves a verification code out of ranked search unless the query asks for one", async () => {
+    fakeModels(vectors);
+    try {
+      const ids = async (query: string) => (await search(pool, { query, judge: false, limit: 30 })).results.map(hit => hit.id);
+      expect(await ids("cerulean hinge")).not.toContain("code");
+      expect(await ids("cerulean hinge code")).toContain("code");
+      expect(await ids("cerulean hinge 123456")).toContain("code");
+    } finally {
+      restoreFetch();
+    }
+  });
+
+  it("keeps private items, private threads and restricted pages out of ranked, exact and outside hits and their conversations, for owner and reader", async () => {
+    await pool.query(`INSERT INTO memory.items(id,source,kind,at,title,body,thread,sender,meta,hash,origin) VALUES
+      ('amber:a','imessage','message','2026-01-07T12:00:00Z','','amber relay check','amber','5550109999','{}','fixture','event'),
+      ('amber:b','imessage','message','2026-01-07T12:05:00Z','','amber relay secret line','amber','5550109999','{}','fixture','event'),
+      ('amber:c','imessage','message','2026-01-07T12:10:00Z','','amber relay done','amber','5550109999','{}','fixture','event'),
+      ('mail:amber','gmail','message','2026-01-07T13:00:00Z','Amber','amber relay secret mail','amber-hidden',null,'{}','fixture','event'),
+      ('page:amber','note','note','2026-01-07T14:00:00Z','','amber relay secret page',null,null,'{}','fixture','page');
+      INSERT INTO memory.chunks(item_id,part,start_at,end_at,heading,people,context,text,embed_hash,embedding)
+      SELECT id,0,0,length(body),title,'','',body,'fixture',array_fill(0.01::real,ARRAY[1024])::halfvec FROM memory.items WHERE id LIKE '%amber%';
+      INSERT INTO memory.private(target,by) VALUES ('amber:b','test'),('thread:gmail:amber-hidden','test')`);
+    const reader = new pg.Pool({ connectionString: url, options: "-c role=memory_reader" });
+    fakeModels(vectors);
+    const secret = (result: SearchResult) => [...result.results, ...result.outside_filters ?? []].filter(hit => /secret/.test(hit.quote) || ["amber:b", "mail:amber", "page:amber"].includes(hit.id));
+    try {
+      for (const db of [pool, reader]) {
+        const ranked = await search(db, { query: "amber relay", judge: false, limit: 30 });
+        expect(ranked.results.map(hit => hit.id)).toContain("amber:a");
+        expect(secret(ranked)).toEqual([]);
+        expect(secret(await search(db, { query: "amber relay", source: ["saved"], judge: false, outside: true }))).toEqual([]);
+        expect(secret(await search(db, { query: "amber relay", exact: true }))).toEqual([]);
+        expect(secret(await search(db, { query: "amber relay", exact: true, source: ["saved"], outside: true }))).toEqual([]);
+        // private: true lets in what the owner marked private, never a restricted page
+        const marked = await search(db, { query: "amber relay", judge: false, limit: 30, private: true });
+        expect(marked.results.map(hit => hit.quote).join(" ")).toContain("secret line");
+        expect(marked.results.map(hit => hit.id)).toContain("mail:amber");
+        expect(marked.results.map(hit => hit.id)).not.toContain("page:amber");
+      }
+    } finally {
+      restoreFetch();
+      await reader.end();
+      await pool.query("DELETE FROM memory.private WHERE target IN ('amber:b','thread:gmail:amber-hidden'); DELETE FROM memory.items WHERE id LIKE '%amber%'");
+    }
+  });
+
+  it("the eval's asOf keeps what came later out of results, their conversations and the outside pass", async () => {
+    await pool.query(`INSERT INTO memory.items(id,source,kind,at,title,body,thread,hash,origin) VALUES
+      ('slate:before','imessage','message','2026-03-01T12:00:00Z','','slate kiln early','slate','fixture','event'),
+      ('slate:after','imessage','message','2026-03-01T12:10:00Z','','slate kiln later reply','slate','fixture','event'),
+      ('mail:slate-before','gmail','message','2026-02-28T12:00:00Z','Slate','slate kiln mail early',null,'fixture','event'),
+      ('mail:slate-after','gmail','message','2026-03-02T12:00:00Z','Slate','slate kiln mail later',null,'fixture','event');
+      INSERT INTO memory.chunks(item_id,part,start_at,end_at,heading,people,context,text,embed_hash,embedding)
+      SELECT id,0,0,length(body),title,'','',body,'fixture',array_fill(0.01::real,ARRAY[1024])::halfvec FROM memory.items WHERE id LIKE '%slate%'`);
+    fakeModels(vectors);
+    const later = (result: SearchResult) => [...result.results, ...result.outside_filters ?? []].filter(hit => /later/.test(hit.quote) || hit.id.endsWith("after"));
+    try {
+      for (const exact of [true, false]) {
+        const found = await search(pool, { query: "slate kiln", exact, judge: false, source: ["imessage"], asOf: "2026-03-01T12:05:00Z", outside: true }, new Date("2026-03-01T12:05:00Z"));
+        expect(found.results.map(hit => hit.id)).toContain("slate:before");
+        expect(found.outside_filters?.map(hit => hit.id)).toContain("mail:slate-before");
+        expect(later(found)).toEqual([]);
+      }
+    } finally {
+      restoreFetch();
+      await pool.query("DELETE FROM memory.items WHERE id LIKE '%slate%'");
     }
   });
 });

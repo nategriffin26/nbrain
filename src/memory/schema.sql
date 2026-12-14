@@ -93,6 +93,41 @@ create index if not exists items_by_at on memory.items (at);
 create index if not exists items_by_event on memory.items (event_id);
 -- search's exact mode (ILIKE on body or title): a full scan of the items took ~2 s.
 create index if not exists items_exact on memory.items using gin (body gin_trgm_ops, title gin_trgm_ops);
+-- and on who sent or received it (a phone number or address no text holds).
+create index if not exists items_exact_handles on memory.items using gin (sender gin_trgm_ops, sender_name gin_trgm_ops, (recipients::text) gin_trgm_ops);
+-- Exact search's match (search.ts exactRows): the ids of items whose text, title or sender name holds the needle, or whose
+-- sender or one of whose recipients holds the handle (a phone's last ten digits, else the needle). A reader's row security
+-- keeps ILIKE off the trigram indexes above (ILIKE is not leakproof), so this matches as the owner, as
+-- session_parts_containing does, leaves restricted items out itself, and search applies the rest of its eligibility to
+-- the ids. Recipients are matched in their JSON text (through the index) and then one by one, so the punctuation between
+-- them never matches.
+create or replace function memory.items_containing(needle text, handle text) returns setof text
+language plpgsql stable security definer set search_path = pg_catalog, pg_temp as $$
+declare
+	listed text := to_json(handle)::text;
+begin
+	return query execute 'select i.id from memory.items i
+		where (i.body ilike $1 or i.title ilike $1 or i.sender_name ilike $1 or i.sender ilike $2
+			or (i.recipients::text ilike $3 and jsonb_typeof(i.recipients) = ''array''
+				and exists (select from jsonb_array_elements_text(i.recipients) r where r ilike $2)))
+		and i.id not in (select memory.restricted_items())'
+	using '%' || replace(replace(replace(needle, '\', '\\'), '%', '\%'), '_', '\_') || '%',
+		'%' || replace(replace(replace(handle, '\', '\\'), '%', '\%'), '_', '\_') || '%',
+		'%' || replace(replace(replace(substr(listed, 2, length(listed) - 2), '\', '\\'), '%', '\%'), '_', '\_') || '%';
+end $$;
+revoke execute on function memory.items_containing(text, text) from public;
+-- Verification codes: mail and texts holding a one-time code, which search leaves out unless the query asks for one
+-- (search.ts withoutCodes). The partial index keeps their ids at hand; as a regex in each ranked search's join, the
+-- test ran on every item joined, 1.35 s of a 2 s unfiltered word match. code_items reads the index (its predicate is
+-- the index's, word for word) as its owner, so the page policy on items is not evaluated again.
+create index if not exists items_codes on memory.items (id) where source in ('gmail', 'imessage')
+	and (title || ' ' || left(body, 1000)) ~* '(verification|security|authentication|one.time|login|sign.in)[ -]*(code|pin)|code (is|for your)|[0-9]{4,8} is your';
+create or replace function memory.code_items() returns setof text
+language sql stable security definer set search_path = pg_catalog, pg_temp as $$
+	select id from memory.items where source in ('gmail', 'imessage')
+		and (title || ' ' || left(body, 1000)) ~* '(verification|security|authentication|one.time|login|sign.in)[ -]*(code|pin)|code (is|for your)|[0-9]{4,8} is your'
+$$;
+revoke execute on function memory.code_items() from public;
 -- The agent whose part of the record an item is (its pages, its chats, its work items); null for the owner's own record. A
 -- work-scope token reads only its own agent's part beside the work sources (mcp/types.ts reachOf).
 alter table memory.items add column if not exists agent text;

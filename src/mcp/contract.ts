@@ -32,7 +32,7 @@ export const MCP_TOOLS = {
   },
   search: {
     description:
-      `Search ${OS} record: texts, mail, records, calendar, bookmarks, saves, research, chats, coding turns, notes and skills. Pass a result's chunk to fetch to open its quote before citing it. Weak results share words or meaning but may not answer. nothing_strong means no strong answer was found. Open coding hits even when weak: a short turn cannot establish whether the full session answers. Use session_search for transcripts, sessions for a complete time window. folded lists related items oldest first. exact: true matches literally, case-insensitive, newest first. Filters: person, source, from/to (YYYY-MM-DD or ISO).`,
+      `Search ${OS} record: texts, mail, records, calendar, bookmarks, saves, research, chats, coding turns, notes and skills. Pass a result's chunk to fetch to open its quote before citing it. Weak results share words or meaning but may not answer. nothing_strong means no strong answer was found. Open coding hits even when weak: a short turn cannot establish whether the full session answers. Use session_search for transcripts, sessions for a complete time window. folded lists related items oldest first. exact: true matches literally, case-insensitive, newest first, in text, title, sender and recipients. Filters: person, source, from/to (YYYY-MM-DD or ISO; a bill's due date or an appointment's time counts as its date). With filters, outside_filters lists up to five hits they left out and which filter excluded each; check it before concluding nothing matched.`,
     input: z.object({
       query: z.string(),
       person: PERSON,

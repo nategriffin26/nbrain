@@ -18,11 +18,6 @@ import { renderResults, search, visibleSql, type SearchInput, type SearchResult 
 
 /** A search an agent made, as memory-mcp's search tool takes it (a bare source string is a one-item list). */
 export type Call = z.input<typeof MCP_TOOLS.search.input>;
-/** memory-mcp's search sets `outside` and answers, beside the results, with the hits the caller's filters left out
- *  (`outside_filters`): a replayed call asks for them as the server does, and the eval reads them when search returns them. */
-type Served = SearchInput & { outside?: boolean };
-interface Beside { id: string; title: string; source: string; date: string; who: string; quote: string }
-type Answer = SearchResult & { outside_filters?: Beside[] };
 /** Whether the answer reached memory at all (`partial`: the part the question checks did, the rest never did). */
 export type CaptureLabel = "captured" | "partial" | "missed";
 /** How the agent's reply used what came back (`honest_no_answer`: said it found nothing, so the loss is upstream). */
@@ -56,7 +51,7 @@ export interface Result {
  *  recipients, link, the people on it, its day and time as results print them, body). */
 export interface Stored { id: string; visible: boolean; text: string }
 /** A search the eval ran, with what came back, or why search refused its input. */
-export interface Ran { input: Served; call?: number; found?: Answer; refused?: string }
+export interface Ran { input: SearchInput; call?: number; found?: SearchResult; refused?: string }
 
 const normal = (text: string) => text.toLowerCase().replace(/[\u2018\u2019]/g, "'").replace(/[^a-z0-9$@+.']+/g, " ").trim();
 

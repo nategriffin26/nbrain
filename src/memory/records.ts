@@ -217,7 +217,7 @@ export async function prepareReader(pool: Pool): Promise<void> {
   await pool.query("GRANT USAGE ON SCHEMA memory TO memory_reader");
   await pool.query("GRANT SELECT ON ALL TABLES IN SCHEMA memory TO memory_reader");
   await pool.query(`GRANT EXECUTE ON FUNCTION memory.hidden_session_ids(), memory.hidden_session_parts(), memory.hidden_chat(),
-    memory.hidden_sources(), memory.restricted_items(), memory.session_parts_containing(text) TO memory_reader`);
+    memory.hidden_sources(), memory.restricted_items(), memory.code_items(), memory.items_containing(text, text), memory.session_parts_containing(text) TO memory_reader`);
 }
 
 const MAX_ROWS = 100;
