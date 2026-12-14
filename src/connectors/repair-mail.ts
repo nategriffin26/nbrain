@@ -19,7 +19,7 @@ import { compareBodies, mailEvent, readMail, type Mail } from "./gmail.js";
 
 const READERS = 4;
 
-interface Found { id: string; review: boolean; event: NewEvent; body: string; direct: boolean; title: string; meta: Record<string, unknown> }
+interface Found { id: string; review: boolean; event: NewEvent; body: string; direct: boolean; title: string; meta: Record<string, unknown>; modelRecord: boolean }
 interface RecordRow { id: string; type: string; amount: number | null; extractor: string; same_as: string | null; supersedes: string | null; superseded_by: string | null }
 /** One item's rows before the repair wrote it: a line of the backup. */
 interface Saved {
@@ -34,8 +34,9 @@ export interface MailRepair {
   /** Items whose event already holds the text read again: the indexer has yet to write them. */
   queued: number;
   rewrite: number; review: number;
-  /** Model calls the records loop makes for what is (or would be) written. */
-  calls: number;
+  /** What the records loop does with what is (or would be) written: model calls, skips (`clears` of them drop a record
+   *  the model read before, the text no longer looking like one), and items left to an imported record. */
+  calls: number; skips: number; clears: number; imports: number;
   written: number; backup?: string;
 }
 
@@ -64,7 +65,7 @@ export async function repairMail(pool: Pool, { since, until, ids, apply }: { sin
      WHERE i.source = 'gmail' AND i.ext_id IS NOT NULL AND i.at >= coalesce($1::timestamptz, '-infinity') AND i.at < coalesce($2::timestamptz, 'infinity')
        AND ($3::text[] IS NULL OR i.id = ANY($3)) ORDER BY i.at DESC`, [since ?? null, until ?? null, ids ?? null]);
   const listed = rows.filter(row => row.visible);
-  const counts: MailRepair = { read: 0, gone: 0, hidden: rows.length - listed.length, queued: 0, rewrite: 0, review: 0, calls: 0, written: 0 };
+  const counts: MailRepair = { read: 0, gone: 0, hidden: rows.length - listed.length, queued: 0, rewrite: 0, review: 0, calls: 0, skips: 0, clears: 0, imports: 0, written: 0 };
   const found: Found[] = [];
   let next = 0;
   await Promise.all(Array.from({ length: READERS }, async () => {
@@ -89,7 +90,8 @@ export async function repairMail(pool: Pool, { since, until, ids, apply }: { sin
       const imported = stored.records.filter(record => record.imported).map(record => record.id);
       const loses = [...change.loses, ...(imported.length ? [`the currency of imported record ${imported.join(" ")}`] : [])];
       const direct = !stored.has_event;
-      found.push({ id: row.id, review: loses.length > 0, event, body: fresh.body, direct, title: direct ? stored.title : fresh.title, meta: direct ? stored.meta : fresh.meta ?? {} });
+      found.push({ id: row.id, review: loses.length > 0, event, body: fresh.body, direct, title: direct ? stored.title : fresh.title, meta: direct ? stored.meta : fresh.meta ?? {},
+        modelRecord: stored.records.some(record => record.id === `rec:${row.id}`) });
       report(`${row.id}  ${loses.length ? "review" : "rewrite"}  ${change.says}${loses.length ? `; loses ${loses.join(", ")}` : ""}${
         stored.records.length ? `; records ${stored.records.map(record => `${record.id}${record.imported ? " (imported)" : ""}`).join(" ")}` : ""}`);
     }
@@ -98,7 +100,12 @@ export async function repairMail(pool: Pool, { since, until, ids, apply }: { sin
   counts.rewrite = found.length - counts.review;
   const chosen = ids ? found : found.filter(each => !each.review);
   const states = await extractionStates(pool, chosen.map(({ id, title, body, meta }) => ({ id, title, body, meta })));
-  counts.calls = [...states.values()].filter(state => state === "read").length;
+  for (const each of chosen) {
+    const state = states.get(each.id);
+    if (state === "read") counts.calls++;
+    else if (state === "context") counts.imports++;
+    else { counts.skips++; if (each.modelRecord) counts.clears++; }
+  }
   if (!apply || chosen.length === 0) return counts;
 
   const backup = `${BRAIN_HOME}/repairs/repair-mail-${new Date().toISOString().replace(/[:.]/g, "-")}.jsonl`;
@@ -194,7 +201,8 @@ export async function repairMailCommand(args: string[]): Promise<void> {
     const ids = list === undefined ? undefined : (await readFile(list, "utf8")).split("\n").flatMap(line => line.trim().split(/\s+/)[0] || []);
     const result = await repairMail(pool, { since: given.get("since"), until: given.get("until"), ids, apply }, line => console.log(line));
     console.log(`repair-mail: ${result.read} read again (${result.hidden} private left as stored), ${result.gone} no longer in Gmail, ${result.queued} already queued for the indexer`);
-    console.log(`repair-mail: ${result.rewrite} to rewrite, ${result.review} set aside for review${ids ? " (listed, so written too)" : ""}; the records loop reads ${result.calls} of the written ones with the model`);
+    console.log(`repair-mail: ${result.rewrite} to rewrite, ${result.review} set aside for review${ids ? " (listed, so written too)" : ""}`);
+    console.log(`repair-mail: of those written, the records loop reads ${result.calls} with the model and skips ${result.skips} (${result.clears} of them dropping a record it read before); ${result.imports} keep imported records`);
     console.log(apply ? `repair-mail: ${result.written} written${result.backup ? `; saved rows in ${result.backup} (--restore compares and puts back)` : ""}` : "repair-mail: dry run; --apply writes");
   } finally {
     await pool.end();

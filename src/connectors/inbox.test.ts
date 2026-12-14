@@ -271,7 +271,7 @@ integration("repair-mail rewrites what says more and loses nothing, sets aside w
     const before = await bodies(pool);
     const lines: string[] = [];
     // `imported` gains only the header lines the connector writes: not a change
-    expect(await repairMail(pool, { apply: false }, line => lines.push(line))).toEqual({ read: 7, gone: 1, hidden: 1, queued: 0, rewrite: 3, review: 1, calls: 3, written: 0 });
+    expect(await repairMail(pool, { apply: false }, line => lines.push(line))).toEqual({ read: 7, gone: 1, hidden: 1, queued: 0, rewrite: 3, review: 1, calls: 3, skips: 0, clears: 0, imports: 0, written: 0 });
     expect(lines.map(line => line.split("  ").slice(0, 2).join(" ")).sort()).toEqual(["gmail:cut rewrite", "gmail:linked review", "gmail:partial rewrite", "gmail:stub rewrite"]);
     expect(lines.find(line => line.startsWith("gmail:cut"))).toMatch(/adds amounts 40\.00.*drops markup/);
     expect(lines.find(line => line.startsWith("gmail:linked"))).toMatch(/loses 1 of 1 links/);
@@ -309,6 +309,9 @@ integration("repair-mail saves each item's rows before writing it; the restore s
     const saved = async () => (await pool.query(`SELECT i.id, i.body, i.hash, i.sender_name, x.hash AS read_hash, r.amount::float FROM memory.items i
       LEFT JOIN memory.extracted x ON x.item_id = i.id LEFT JOIN memory.records r ON r.item_id = i.id ORDER BY i.id`)).rows;
     const before = await saved();
+    const preview: string[] = [];
+    expect(await repairMail(pool, { apply: false }, line => preview.push(line))).toMatchObject({ rewrite: 3, calls: 3, skips: 0, imports: 0 });
+    expect(preview.filter(line => line.includes("; records ")).map(line => line.replace(/ {2}.*; records /, " ")).sort()).toEqual(["gmail:partial rec:gmail:partial", "gmail:stub rec:gmail:stub"]);
     const { backup } = await repairMail(pool, { apply: true }, () => {});
     expect(backup).toMatch(new RegExp(`^${process.env.BRAIN_HOME}/repairs/repair-mail-.*\\.jsonl$`));
     await indexEvents(pool);
