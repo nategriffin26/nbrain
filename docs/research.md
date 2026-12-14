@@ -4,6 +4,8 @@ nbrain is one memory server that many agents share. It keeps a person's verbatim
 
 Every outside claim below rests on a fetched source, linked beside it; those from the second pass were each re-fetched and checked by a separate verifier. Numbers measured on the one install that ran the first shape say so. Much of the evidence is one study or a vendor reporting on its own product; where that is so, or where sources disagree, the text says so. Each section gives the finding, then the decision nbrain took and the file it lives in.
 
+**Since then.** On Nov 7, 2026 the profile, the curator, `now.md` and `brief` were switched off, and in December their code was removed, along with `correct`, `remember` and `library_mark`, which agents had stopped calling. The sections that decided them stay below as the record of why they were built and what they found. Agents pull from the record with `search` and `fetch`.
+
 ## What the derived layers may claim
 
 **Finding.** The first shape consolidated conversations into short LLM-written notes, rewrote a life profile from them, and pushed both, with a journal and search hits, into every session. On the one install it ran on, that came to a median of 18 KB per coding session and 26.7 KB per chat-assistant session. A sample of 60 of its 697 current notes, judged by one model, was 65% stale and 58% noise; 7% were worth pushing. Outside studies point the same way:
@@ -46,7 +48,7 @@ The first brief ranked profile lines by embedding nearness and filled the budget
 
 **Finding.** Designers use reference tools to look things up, not to generate. Mobbin's MCP server logged 317,427 queries in its first month, of which 16 asked it to generate UI ([Mobbin](https://mobbin.com/blog/how-to-use-mobbin-mcp); vendor logs, for a screen-lookup product). A design file as an agent's sole source needed about 92% more tokens than Atlassian's design-system MCP server and about 63% more than its skill, on one simple log-in screen; Atlassian calls the result not conclusive ([Atlassian](https://www.atlassian.com/blog/how-we-build/atlassians-design-md-is-here-what-we-learned-testing-portable-design-context-in-practice)). Pages disappear: 25% of pages that existed between 2013 and 2023 were gone by late 2023 ([Pew](https://www.pewresearch.org/data-labs/2024/05/17/when-online-content-disappears/)).
 
-**Decision.** The library (`src/library/`) is looked up, not pushed: a card per bookmark or save worth keeping says what it is, why it fits the owner and which projects it bears on, and the brief points to a card only when search finds it strong for the task. A design reference keeps a full-page screenshot, an MHTML archive and, when it moves, a recording (`src/library/capture.ts`), because the page may change or vanish. `library_mark` records what came of trying a card, and the weekly digest offers untried cards for projects in flight.
+**Decision.** The library (`src/library/`) is looked up, not pushed: a card per bookmark or save worth keeping says what it is, why it fits the owner and which projects it bears on, and an agent finds it with `library` when search finds it strong for the task. A design reference keeps a full-page screenshot and, when it moves, a recording (`src/library/capture.ts`), because the page may change or vanish. The weekly digest lists the week's new cards.
 
 ## Chat apps
 
@@ -179,6 +181,4 @@ The matches come from memory search over each skill's full body, which `src/skil
 - **HyDE on hard misses.** Running HyDE only on eval misses whose items never reached any channel, to see whether a hypothetical document recovers them.
 - **PDF and long-document capture.** Docling against unpdf on table-heavy PDFs; late chunking with a long-context embedder for long saves.
 - **Skill selection at scale.** As the library passes about 20 skills, measure how often the top three include the right skill. Test pseudo-query augmentation, which added +6.70 points of Recall@1 ([Skill2Query](https://arxiv.org/pdf/2608.16071)).
-- **Does the curator pay?** No vendor has published an on/off test of curated memory. Running the recall eval and a fixed set of agent tasks with and without a month of curator edits would be the first.
-- **Short brief against the dump.** A blind comparison on the owner's own tasks, with the record cut at each task's start time so neither side sees the task's own later turns.
 - **Exemplar count.** Zero, one or three exemplars on the same brief, judged blind by the owner.
