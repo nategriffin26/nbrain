@@ -1,8 +1,8 @@
 // Bank and card transactions through Executor's monarch app, read only. Monarch has no change feed and changes a
-// transaction after it first shows (a pending charge posts under the same id with a new date or merchant name; a hold
-// drops), so each poll reads a trailing window whole, from LOOKBACK_DAYS before the last day read through today: a
-// changed transaction is rewritten in place and one Monarch no longer lists there is removed. The first poll reads the
-// whole history.
+// transaction after it first shows (a pending charge posts under the same id with a new date or merchant name, or under
+// a new id; a hold drops), so each poll reconciles a trailing window: from LOOKBACK_DAYS before the last day read, or
+// from the oldest charge still stored as pending, through today. A changed transaction is rewritten in place, and one
+// the window held that Monarch lists in neither of two reads is removed. The first poll reads the whole history.
 import type { Pool } from "pg";
 import { cursorOk, insertEvent, readCursor, removeEvents, storedIds, type NewEvent } from "../events/store.js";
 import { dayBounds, localTime } from "../time.js";
@@ -12,8 +12,8 @@ import { executorProgram } from "./executor.js";
 const SOURCE = "monarch";
 /** A pending charge posts within days; a month also covers recategorising in a monthly review. */
 const LOOKBACK_DAYS = 30;
-/** A charge has posted a day before the day it first showed pending: only what the window holds past this margin is
- *  judged missing, so a transaction that moved just before the window is not taken for removed. */
+/** A charge has posted a day before the day it first showed pending: the read reaches this far before the window, so a
+ *  transaction whose date moved a few days earlier is found and redated there, not taken for removed. */
 const DRIFT_DAYS = 7;
 /** Transactions per Executor reply: about 250 bytes each, well inside its 64 KB. */
 const PAGE = 100;
@@ -74,13 +74,24 @@ export async function pollMonarch(pool: Pool): Promise<void> {
   await guarded(pool, SOURCE, async () => {
     const today = localTime(Date.now()).slice(0, 10);
     const cursor = await readCursor(pool, SOURCE);
-    const from = cursor === null ? HISTORY_START : shift(cursor < today ? cursor : today, -LOOKBACK_DAYS);
-    const read = await readTransactions(from, today);
+    if (cursor === null) {
+      for (const transaction of await readTransactions(HISTORY_START, today)) await insertEvent(pool, transactionEvent(transaction), "reroute");
+      await cursorOk(pool, SOURCE, today);
+      return;
+    }
+    // a charge still pending is reconciled until it posts or drops, however long that takes
+    const pending = (await pool.query<{ day: string | null }>("SELECT min(data->>'date') AS day FROM brain.events WHERE source = $1 AND data->>'pending' = 'true'", [SOURCE])).rows[0]!.day;
+    const trailing = shift(cursor < today ? cursor : today, -LOOKBACK_DAYS);
+    const from = pending !== null && pending < trailing ? pending : trailing;
+    const read = await readTransactions(shift(from, -DRIFT_DAYS), today);
     for (const transaction of read) await insertEvent(pool, transactionEvent(transaction), "reroute");
-    if (cursor !== null) {
-      const listed = new Set(read.map(transaction => transaction.id));
-      const stored = await storedIds(pool, SOURCE, dayStart(shift(from, DRIFT_DAYS)));
-      await removeEvents(pool, SOURCE, [...stored.keys()].filter(id => !listed.has(id)));
+    const listed = new Set(read.map(transaction => transaction.id));
+    const missing = [...(await storedIds(pool, SOURCE, dayStart(from))).keys()].filter(id => !listed.has(id));
+    if (missing.length) {
+      // offset pages are no snapshot (a sync between pages can shift one out of view): removed is what a second read
+      // does not list either
+      const again = new Set((await readTransactions(shift(from, -DRIFT_DAYS), today)).map(transaction => transaction.id));
+      await removeEvents(pool, SOURCE, missing.filter(id => !again.has(id)));
     }
     await cursorOk(pool, SOURCE, today);
   });

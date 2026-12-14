@@ -67,7 +67,7 @@ integration("the first poll reads the whole history, and a pending charge that p
     asked.length = 0;
     await pollMonarch(pool);
     await indexEvents(pool);
-    expect(asked[0]!.start_date).toBe("2026-10-12");
+    expect(asked[0]!.start_date).toBe("2026-10-05");
     const posted = await read(pool, "monarch:cafe");
     expect(posted).toMatchObject({ title: "Corner Cafe -$12.75", text: "Charge of $12.75 at Corner Cafe on Everyday Checking, 2026-11-10.\nCategory: Miscellaneous (Other)" });
     expect(new Date(posted.date as Date).toISOString()).toBe("2026-11-10T06:00:00.000Z");
@@ -95,6 +95,55 @@ integration("a hold Monarch drops is removed; history before the window and a ch
     await indexEvents(pool);
     expect(await ids(pool)).toEqual(["monarch:charge", "monarch:edge", "monarch:old"]);
     expect((await pool.query("SELECT count(*)::int AS n FROM brain.events WHERE source = 'monarch'")).rows[0].n).toBe(3);
+  } finally { await pool.end(); }
+});
+
+integration("bug: charges in the window's first week, an aged pending hold and a pending charge reposted under a new id stayed; equal charges stay apart", async () => {
+  const { pool } = await freshDatabase("monarch_margin");
+  try {
+    const transactions: FakeTransaction[] = [
+      { id: "held", date: "2026-11-10", amount: -100, merchant: "Harbor Lane", pending: true },
+      { id: "first", date: "2026-12-02", amount: -100, merchant: "Harbor Lane", pending: true },
+      { id: "second", date: "2026-12-02", amount: -100, merchant: "Harbor Lane", pending: true },
+      { id: "aged", date: "2026-10-20", amount: -45, merchant: "Gas Station", pending: true },
+      { id: "steady", date: "2026-11-20", amount: -8, merchant: "Bakery" },
+    ];
+    let flaky = false, reads = 0;
+    // offset pages are no snapshot: in the poll's first read a sync shifts `steady` out of view, and back for the second
+    monarchApp(transactions, offset => {
+      if (!flaky || offset !== 0) return;
+      if (++reads === 1) transactions.splice(transactions.findIndex(t => t.id === "steady"), 1);
+      else transactions.push({ id: "steady", date: "2026-11-20", amount: -8, merchant: "Bakery" });
+    });
+    on("2026-12-06");
+    await pollMonarch(pool);
+    // the hold posts under a new id a day earlier, and the aged hold drops
+    transactions.splice(0, 1, { id: "posted", date: "2026-11-09", amount: -100, merchant: "Harbor Lane" });
+    transactions.splice(transactions.findIndex(t => t.id === "aged"), 1);
+    flaky = true;
+    on("2026-12-12");
+    await pollMonarch(pool);
+    await indexEvents(pool);
+    expect(await ids(pool)).toEqual(["monarch:first", "monarch:posted", "monarch:second", "monarch:steady"]);
+  } finally { await pool.end(); }
+});
+
+integration("bug: an account corrected under the same name left sql reading the old one; the item's fields follow without new embeddings", async () => {
+  const { pool } = await freshDatabase("monarch_account");
+  try {
+    const transactions: FakeTransaction[] = [{ id: "rent", date: "2026-12-01", amount: -1500, merchant: "Landlord", account: { id: "acct-a", displayName: "Everyday Checking" } }];
+    monarchApp(transactions);
+    on("2026-12-02");
+    await pollMonarch(pool);
+    await indexEvents(pool);
+    transactions[0] = { ...transactions[0]!, account: { id: "acct-b", displayName: "Everyday Checking" } };
+    let embedded = 0;
+    fakeModels(({ body }) => { embedded += body.text!.length; return embedding(body.text!); });
+    on("2026-12-03");
+    await pollMonarch(pool);
+    await indexEvents(pool);
+    expect((await pool.query("SELECT meta->>'account_id' AS account FROM memory.items WHERE id = 'monarch:rent'")).rows).toEqual([{ account: "acct-b" }]);
+    expect(embedded).toBe(0);
   } finally { await pool.end(); }
 });
 

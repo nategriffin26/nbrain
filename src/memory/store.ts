@@ -143,9 +143,11 @@ export async function writeItems(pool: Pool, items: readonly ItemInput[]): Promi
   const changed: (ItemInput & { hash: string })[] = [];
   for (const raw of items) {
     const item = { ...raw, title: cleanText(raw.title), body: cleanText(raw.body) };
-    // the mark joins the hash only when set, so marking an item rewrites it and every unmarked item keeps its hash
+    // the mark joins the hash only when set, so marking an item rewrites it and every unmarked item keeps its hash; a
+    // transaction's fields join it, since sql reads them (an account corrected under the same name is a new version,
+    // whose unchanged chunks keep their vectors)
     const hash = sha256(JSON.stringify([item.title, item.at.toISOString(), item.body, item.people ?? [], item.handles ?? [], item.thread_title ?? null,
-      ...(item.agent ? [item.agent] : []), ...(item.origin === "page" ? [item.meta?.citations] : [])]));
+      ...(item.agent ? [item.agent] : []), ...(item.origin === "page" ? [item.meta?.citations] : []), ...(item.source === "monarch" ? [item.meta] : [])]));
     const have = byId.get(item.id) ?? (item.ext_id ? byExt.get(`${item.source}\u0000${item.ext_id}`) : undefined);
     if ((have?.hash === hash && !item.force) || (have?.origin === "event" && item.origin === "context")) continue;
     changed.push({ ...item, id: have?.id ?? item.id, hash });
