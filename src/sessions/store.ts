@@ -103,6 +103,30 @@ export async function backfillChatRuns(pool: Pool): Promise<void> {
   await retainLiveRuns(pool);
 }
 
+/** Project again, from their immutable archives, the sessions with a work part naming Apple Notes or Monarch (apps whose
+ *  replies are the owner's life) or with text holding a bot token or a secret passed as a command flag. Ingest skips a
+ *  session whose source is unchanged, so a stored session keeps what the parser and redactor of its day stored until
+ *  rebuilt; one projected again that was already right stores the same parts. Answers how many were projected. */
+export async function rebuildSessions(pool: Pool): Promise<number> {
+  const lock = await pool.connect();
+  try {
+    await lock.query("SELECT pg_advisory_lock(hashtext('brain.sessions'))");
+    const { rows } = await pool.query<{ id: string; harness: ArchivedSession["transcript"]["harness"]; original_path: string; archive_path: string; source_fingerprint: string; source_bytes: string }>(
+      `SELECT s.id, s.harness, s.original_path, s.archive_path, s.source_fingerprint, s.source_bytes FROM memory.sessions s
+       WHERE EXISTS (SELECT 1 FROM memory.session_parts p WHERE p.session_id = s.id
+         AND ((p.scope = 'work' AND (p.text ~* $1 OR p.tool ~* $1)) OR p.text ~ $2))`,
+      [String.raw`apple[-_ .]notes|monarch`, String.raw`[0-9]{8,10}:AA[A-Za-z0-9_-]{33}|--(client-secret|api-key|access-token|auth-token|token|secret|password)(=|[ \t]+)(?!\[)\S`]);
+    for (const row of rows) {
+      const transcript = await readArchivedSession(row.archive_path, row.harness, row.original_path);
+      await storeSession(pool, { transcript, archivePath: row.archive_path, sourceFingerprint: row.source_fingerprint, sourceBytes: Number(row.source_bytes) });
+    }
+    return rows.length;
+  } finally {
+    await lock.query("SELECT pg_advisory_unlock(hashtext('brain.sessions'))");
+    lock.release();
+  }
+}
+
 /** The existing ingest scheduler owns retries; the catalog fingerprint advances only with committed parts. */
 export async function ingestSessions(pool: Pool, options: ArchiveOptions): Promise<number> {
   const lock = await pool.connect();

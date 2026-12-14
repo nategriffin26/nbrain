@@ -228,12 +228,19 @@ describe("toolScope", () => {
     ["eval", { code: "await tool.mcp__dross_memory_person({name: 'Example'})" }],
     ["mcp__nbrain__fetch", { id: "chat:example" }],
     ["execute", { code: "return tools.calendar.events.list({})" }],
+    ["mcp__executor_call", { calls: [{ path: "tools.monarch.transactions", input: { start_date: "2026-12-01" } }] }],
+    ["mcp__executor_execute", { code: "return await tools.monarch.accounts({})" }],
+    ["mcp__executor_call", { calls: [{ path: "tools.apple-notes.list_notes", input: {} }] }],
+    ["eval", { code: 'await tool.mcp__executor_execute({code: "return await tools[\\"apple-notes\\"].get_note({id: 1})"})' }],
+    ["mcp__monarch__transactions", { start_date: "2026-12-01" }],
   ])("retains life provenance in %s", (name, input) => {
     expect(toolScope(name, input)).toBe("life");
   });
   it("does not classify ordinary repository reads as life", () => {
     expect(toolScope("read", { path: "src/main.ts" })).toBe("work");
     expect(toolScope("read", { path: "src/memory/search.ts" })).toBe("work");
+    expect(toolScope("read", { path: "src/connectors/monarch.ts" })).toBe("work");
+    expect(toolScope("read", { path: "src/connectors/notes.ts" })).toBe("work");
     expect(toolScope("eval", { code: 'await tool.read({ path: "src/memory/search.ts" })' })).toBe("work");
     expect(toolScope("memory.search", { query: "Example" })).toBe("life");
   });

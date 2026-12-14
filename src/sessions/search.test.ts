@@ -6,7 +6,7 @@ import { zstdCompressSync } from "node:zlib";
 import pg from "pg";
 import { freshDatabase } from "../testdb.js";
 import { fetchSession, listSessions, searchSessions, SessionPageError, sessionPages } from "./search.js";
-import { clipToolResult, ingestSessions, resolveSessionRoots, storeSession } from "./store.js";
+import { clipToolResult, ingestSessions, rebuildSessions, resolveSessionRoots, storeSession } from "./store.js";
 import type { SessionPart, SessionTranscript } from "./types.js";
 
 const part = (entry: string, text: string, extra: Partial<SessionPart> = {}): SessionPart => ({ entry, ordinal: 0, at: "2026-01-03T12:00:00Z", role: "user", kind: "prompt", tool: null, scope: "work", text, ...extra });
@@ -162,6 +162,35 @@ describe.runIf(!!process.env.TEST_DATABASE_URL)("session projection and retrieva
     const previous = await fetchSession(reader, hit.receipt, page.page - 1, work);
     expect(previous.text).toContain("x".repeat(8100));
     expect(previous.entries).not.toContain(hit.receipt);
+  });
+
+  it("bug: Apple Notes and Monarch replies in a coding session were work-searchable; they are life, and a rebuild projects stored sessions again", async () => {
+    const ompRoot = join(archive, "life-apps");
+    await mkdir(ompRoot);
+    await writeFile(join(ompRoot, "apps.jsonl"), [
+      { type: "session", id: "apps" },
+      { type: "message", id: "ask", message: { role: "user", content: "check the subscription charge" } },
+      { type: "message", id: "calls", message: { role: "assistant", content: [
+        { type: "toolCall", id: "bank", name: "mcp__executor_call", arguments: { calls: [{ path: "tools.monarch.transactions", input: { start_date: "2026-01-01" } }] } },
+        { type: "toolCall", id: "note", name: "eval", arguments: { code: 'await tool.mcp__executor_execute({code: "return await tools[\\"apple-notes\\"].get_note({id: 1})"})' } },
+        { type: "toolCall", id: "file", name: "read", arguments: { path: "src/connectors/monarch.ts" } },
+      ] } },
+      { type: "message", id: "bank-result", message: { role: "toolResult", toolCallId: "bank", content: "Charge of $23.40 at sapphire-merchant" } },
+      { type: "message", id: "note-result", message: { role: "toolResult", toolCallId: "note", content: "Packing list: tangerine-passport" } },
+      { type: "message", id: "file-result", message: { role: "toolResult", toolCallId: "file", content: 'connector source cobalt-window, run with --secret "kT9 zQ2v Lm4n"' } },
+    ].map(row => JSON.stringify(row)).join("\n"));
+    await ingestSessions(pool, { ompRoot, archiveRoot: join(archive, "apps-archive") });
+    const found = async (query: string, access: { life: boolean }) => (await searchSessions(reader, { query, exact: true }, access)).results.map(hit => hit.receipt);
+    const replies = async () => [await found("sapphire-merchant", work), await found("tangerine-passport", work), await found("sapphire-merchant", life), await found("cobalt-window", work)];
+    const expected = [[], [], ["session:apps#bank-result"], ["session:apps#file-result"]];
+    expect(await replies()).toEqual(expected);
+
+    // as an older parser and redactor stored it: every part work, the flag's value in the clear
+    await pool.query(`UPDATE memory.session_parts SET scope = 'work', text = replace(text, '[REDACTED', 'kT9 zQ2v Lm4n [REDACTED') WHERE session_id = 'apps'`);
+    expect((await replies())[0]).toEqual(["session:apps#bank-result"]);
+    expect(await rebuildSessions(pool)).toBe(1);
+    expect(await replies()).toEqual(expected);
+    expect((await pool.query("SELECT count(*)::int AS n FROM memory.session_parts WHERE text LIKE '%kT9%'")).rows[0].n).toBe(0);
   });
 
   it("keeps nested worker results under their real parent, including copies and unchanged old sessions", async () => {

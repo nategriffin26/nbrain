@@ -130,5 +130,5 @@ Put `bin/` on your `PATH` to type `nbrain`. `nbrain help` lists them:
 | `now [--dry-run]` | Writes `now.md` now, or only prints it |
 | `weekly [--send]` | Prints this week's Sunday message, or sends it |
 | `omp` | Reads new omp sessions now |
-| `session-ingest` | Archives and indexes new or changed sessions. Run once on upgrade to correct older worker launches. The event indexer refreshes those turns without changing their dates or the archive. |
+| `session-ingest [--rebuild]` | Archives and indexes new or changed sessions. Run once on upgrade to correct older worker launches. The event indexer refreshes those turns without changing their dates or the archive. `--rebuild` also projects again, from their archives, the stored sessions with a work part naming Apple Notes or Monarch or text holding a bot token or a secret command flag, so they take the current scope and redaction rules; run it once on upgrade. |
 | `eval [questions.json]` | The retrieval eval |
