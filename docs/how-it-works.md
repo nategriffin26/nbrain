@@ -105,11 +105,10 @@ Every X bookmark and saved page is read once per version by the reading model, w
 - `what` it is and `why` it fits the owner, a sentence each; they become every chunk's context line, so plain search finds the item by them.
 - `projects` it bears on, from `now.md`'s blocks and the names `projects.md` lines lead with; a save's `project` comes first.
 - `craft`, for a reference: what is good about it in terms of type, layout, motion, density or colour.
-- `status`: new, tried, adopted or dropped.
 
 Each reference card whose link is a web page gets captures under `$BRAIN_HOME/captures`: a full-page screenshot and, when the page moves on load, a ten-second WebM recording. Google Chrome runs headless in a throwaway profile for each page. A page that is not a web page, or fails, is marked and not tried again. Without Chrome the run stops, logs it, and leaves the cards to try later.
 
-`library` finds cards for a plain description ("drag and drop for React", "dense dashboard tables"), each strong or weak as search judged it. With no strong card it also returns up to five strong raw matches among bookmarks and saves that have no card, as `uncarded`. `library_mark` records what came of trying one, in a line. The Sunday message's library part counts the cards the week added and lists up to five of this week's untried cards, newest first.
+`library` finds cards for a plain description ("drag and drop for React", "dense dashboard tables"), each strong or weak as search judged it. With no strong card it also returns up to five strong raw matches among bookmarks and saves that have no card, as `uncarded`. The Sunday message's library part counts the cards the week added and lists up to five of them, newest first.
 
 ## The Sunday message
 
@@ -144,7 +143,7 @@ Every caller is a token: an agent name and its scopes. A tool is offered to a to
 | `fetch` | work, life, archive |
 | `person` | life |
 | `sql` | archive |
-| `save`, `private`, `library_mark`, `skill_save` | write |
+| `save`, `private`, `skill_save` | write |
 
 - `work` searches and opens only X bookmarks, saved pages, research notes, skills, coding sessions and an older store's `wiki` from your own record, plus the part of the record marked for the agent the token is named for (its pages, chats, notes and work items). Another agent's part needs life scope: it holds what that agent knows of your life or work.
 - `life` adds people and every source, including mail, texts, calendar, records, chats and notes, and private items when asked.
@@ -157,7 +156,7 @@ Privacy and safety:
 - **What leaves.** Brain content leaves only in model calls: to Workers AI (each search's query and its first 30 hits, to judge) and to `LLM_URLS` (records, library triage, image descriptions); and in the Sunday message through `BRAIN_NOTIFY`. Other outbound requests fetch what you asked to keep: a saved URL, X bookmarks and their links, YouTube transcripts, the pages of reference cards.
 - **Private.** `private` marks an item or its whole thread. Search, `fetch`, `changes`, the library and its captures leave it out; only a life-scope `search` or `fetch` with `private: true` opens it. It stays in the record, and `sql` still reads it.
   Session private marks also hide the corresponding owner turns from ordinary reads. Marking one omp item private hides its prompt and the response up to the next prompt in session listings, searches and fetches. Session catalog and part tables enforce session private marks for SQL readers. Private sessions have no read override.
-- **Least privilege.** The server never gets the Postgres superuser. It reads as `memory_ro`, which can only `SELECT` schema `memory`, and writes as `memory_writer`, which can only insert saves, mark and unmark private, and set a card's status.
+- **Least privilege.** The server never gets the Postgres superuser. It reads as `memory_ro`, which can only `SELECT` schema `memory`, and writes as `memory_writer`, which can only insert saves and mark and unmark private.
 - **Hashed tokens.** `$BRAIN_HOME/memory-mcp/tokens.json` stores only the SHA-256 of each token.
 - **Logs and a kill switch.** Each call is logged with its arguments clipped and never its result; writes log metadata only. Caller-fixable input errors log numeric `400` and return their corrective message; scope refusals log `"refused"`. Internal failures log `"error"` and return a generic message. Health readers must exclude caller errors and refusals. `touch $BRAIN_HOME/memory-mcp/DISABLED` makes `/mcp` answer 503.
 

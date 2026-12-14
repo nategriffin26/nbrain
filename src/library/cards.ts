@@ -200,14 +200,14 @@ export async function triageCards(pool: Pool, deadline: number): Promise<number>
   return read;
 }
 
-interface CardRow { id: string; item_id: string; kind: CardKind; title: string; source: string; what: string; why: string; craft: string | null; projects: string[]; url: string | null; status: Card["status"]; status_note: string | null; capture: { screenshot?: string; recording?: string }; at: Date }
+interface CardRow { id: string; item_id: string; kind: CardKind; title: string; source: string; what: string; why: string; craft: string | null; projects: string[]; url: string | null; capture: { screenshot?: string; recording?: string }; at: Date }
 
-const CARD_SELECT = `SELECT c.id, c.item_id, c.kind, i.title, i.source, c.what, c.why, c.craft, c.projects, coalesce(c.url, i.url) AS url, c.status, c.status_note, c.capture, c.at
+const CARD_SELECT = `SELECT c.id, c.item_id, c.kind, i.title, i.source, c.what, c.why, c.craft, c.projects, coalesce(c.url, i.url) AS url, c.capture, c.at
   FROM memory.cards c JOIN memory.items i ON i.id = c.item_id`;
 
 const cardOf = (row: CardRow): Omit<Card, "strength"> => ({
   id: row.id, item_id: row.item_id, kind: row.kind, title: row.title, source: row.source, what: row.what, why: row.why, ...(row.craft ? { craft: row.craft } : {}),
-  projects: row.projects, ...(row.url ? { url: row.url } : {}), status: row.status, ...(row.status_note ? { status_note: row.status_note } : {}),
+  projects: row.projects, ...(row.url ? { url: row.url } : {}),
   ...(row.capture.screenshot ? { screenshot: row.capture.screenshot } : {}), ...(row.capture.recording ? { recording: row.capture.recording } : {}), at: row.at.toISOString(),
 });
 
@@ -220,12 +220,12 @@ export async function readCard(pool: Pool, id: string): Promise<Omit<Card, "stre
 /** Cards for a plain description, best first, each strong or weak as search judged its item. With no strong card, `uncarded`
  *  adds the strong raw matches among the bookmarks and saves (up to five): with no card strong for the same query, they
  *  are items without one, and the model that read them judged 901 of 2,590 bookmarks not worth a card, which a person may
- *  still look for. A kind, status or project filter asks for cards, which an item with none can never match, so it adds none. */
+ *  still look for. A kind or project filter asks for cards, which an item with none can never match, so it adds none. */
 export async function findCards(pool: Pool, input: FindCards): Promise<FoundCards> {
   const limit = Math.min(20, Math.max(1, Math.round(input.limit ?? 8)));
   const sources = CARD_SOURCES.filter(source => input.reach === undefined || input.reach.sources.includes(source));
   if (sources.length === 0) return { cards: [], nothing_strong: true };
-  const filters = { ...(input.kind ? { kind: input.kind } : {}), ...(input.status ? { status: input.status } : {}), ...(input.project ? { project: input.project } : {}) };
+  const filters = { ...(input.kind ? { kind: input.kind } : {}), ...(input.project ? { project: input.project } : {}) };
   const found = await search(pool, { query: input.query, source: sources, limit, ...(input.reach ? { reach: input.reach } : {}), cards: filters });
   const { rows } = await pool.query<CardRow>(`${CARD_SELECT} WHERE c.item_id = ANY($1) AND ${visibleSql("i")}`, [found.results.map(result => result.id)]);
   const byItem = new Map(rows.map(row => [row.item_id, cardOf(row)]));

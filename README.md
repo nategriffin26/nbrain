@@ -3,7 +3,7 @@
 One memory shared by every AI agent you use. nbrain keeps three things on your machine:
 
 - **The record.** Your mail, texts, calendar, X bookmarks, coding sessions, saved pages and research notes, verbatim in Postgres, with a search that says when nothing it found is a good answer.
-- **The library.** A card for each bookmark or saved page worth keeping: what it is, why it fits you, which projects it bears on, and whether you tried it. Design references also get a screenshot.
+- **The library.** A card for each bookmark or saved page worth keeping: what it is, why it fits you and which projects it bears on. Design references also get a screenshot.
 - **Skills and styles.** How you want a kind of work done and how your things should look, distilled from work you approved.
 
 Every agent reaches nbrain through one MCP server with its own token and scopes, so a coding agent in your terminal and a chat app on your phone search the same record. What your assistant knows about you and what is open now stays in its own memory file (`ASSISTANT_MEMORY`); the server tells every agent to read it at the start of a task.
@@ -31,8 +31,7 @@ It runs on your machine. Brain content leaves it only in model calls and in the 
 | `sql` | archive | One read-only `SELECT` over schema `memory`, up to 100 rows |
 | `person` | life | Who someone is: relationship, other names, handles, records, last threads |
 | **The library** | | |
-| `library` | work, life | Cards for a plain description, with kind, project and status filters |
-| `library_mark` | write | Record that a card was tried, adopted or dropped, and why |
+| `library` | work, life | Cards for a plain description, with kind and project filters |
 | **Writes** | | |
 | `save` | write | Keep a URL, text or local file; searchable in about a minute, carded within minutes |
 | `private` | write | Hide an item, thread or session; private sessions stay out of listing, search, fetch and SQL |
@@ -47,7 +46,7 @@ A token sees only the tools its scopes allow. `search` and `fetch` also answer i
 | `work` | The record limited to X bookmarks, saved pages, research notes, skills, coding sessions and its own agent's part (its pages, chats, notes and work items) |
 | `life` | People, and every source, including mail, texts, calendar, records and chats |
 | `archive` | `sql`, and `fetch` of any item |
-| `write` | `save`, `private`, `library_mark`, `skill_save` |
+| `write` | `save`, `private`, `skill_save` |
 
 ## Requirements
 

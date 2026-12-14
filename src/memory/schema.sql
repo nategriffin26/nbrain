@@ -200,9 +200,9 @@ create table if not exists memory.private (
 -- The library: one card per bookmark, saved page or post worth keeping (library/cards.ts). id card:<item_id>.
 -- kind: tool | technique | reference | idea | read | person. what: what it is, in a sentence. why: why it fits the owner
 -- (their projects, tastes, what they asked for). craft: for a reference, what is good about it in craft terms. url: the
--- thing itself (a tool's site, the page a post points at) when that is not the item's url. status: new | tried | adopted |
--- dropped, set by an agent that used it (library_mark). capture: files under $BRAIN_HOME (screenshot png, archive html,
--- recording webm). hash: the item hash the card was written from; a changed item is carded again.
+-- thing itself (a tool's site, the page a post points at) when that is not the item's url. capture: files under
+-- $BRAIN_HOME (screenshot png, recording webm). hash: the item hash the card was written from; a changed item is carded
+-- again. An install from before Dec 2026 also has status columns, which library_mark (retired) set and nothing reads.
 create table if not exists memory.cards (
 	id text primary key,
 	item_id text not null unique references memory.items(id) on delete cascade,
@@ -212,10 +212,6 @@ create table if not exists memory.cards (
 	craft text,
 	projects text[] not null default '{}',
 	url text,
-	status text not null default 'new',
-	status_note text,
-	status_by text,
-	status_at timestamptz,
 	capture jsonb not null default '{}',
 	model text not null,
 	hash text not null,
@@ -223,7 +219,7 @@ create table if not exists memory.cards (
 	created_at timestamptz not null default now(),
 	updated_at timestamptz not null default now()
 );
-create index if not exists cards_by_kind on memory.cards (kind, status);
+create index if not exists cards_by_kind on memory.cards (kind);
 -- corrected: the fields a correction set, as {"what": "correction:<id>", …}; a later triage keeps those fields.
 alter table memory.cards add column if not exists corrected jsonb not null default '{}';
 -- Items the triage read and found nothing worth a card in, by hash: a changed item is read again.
@@ -542,10 +538,10 @@ revoke execute on function memory.session_parts_containing(text) from public;
 
 -- memory-mcp's writer role, when it exists (`nbrain init` creates it with its password; memory_reader, the read-only role
 -- memory_ro logs in through, is created and granted by records.ts prepareReader): memory_writer may INSERT a capture
--- (brain.events), mark and unmark private, and set a card's status, so save and the other writes can never reach
--- anything else. An install that granted it inserts on memory.items/chunks for the retired remember tool has them taken
--- back here. It is never a member of memory_reader (that would let it read every table); an install that made it one
--- has that taken back here too.
+-- (brain.events) and mark and unmark private, so save and the other writes can never reach anything else. An install
+-- that granted it inserts on memory.items/chunks for the retired remember tool, or a card's status columns for the
+-- retired library_mark, has them taken back here. It is never a member of memory_reader (that would let it read every
+-- table); an install that made it one has that taken back here too.
 do $$ begin
 	if exists (select from pg_roles where rolname = 'memory_writer') then
 		grant usage on schema memory, brain to memory_writer;
@@ -556,7 +552,9 @@ do $$ begin
 		grant select, insert, delete on memory.private to memory_writer;
 		grant select (id, scope, harness) on memory.sessions to memory_writer;
 		grant execute on function memory.chat_thread(text,text) to memory_writer;
-		grant select (id), update (status, status_note, status_by, status_at, updated_at) on memory.cards to memory_writer;
+		if exists (select from information_schema.column_privileges where grantee = 'memory_writer' and table_schema = 'memory' and table_name = 'cards') then
+			revoke select (id), update (status, status_note, status_by, status_at, updated_at) on memory.cards from memory_writer;
+		end if;
 		if exists (select from pg_auth_members m join pg_roles r on r.oid = m.roleid join pg_roles w on w.oid = m.member
 				where r.rolname = 'memory_reader' and w.rolname = 'memory_writer') then
 			revoke memory_reader from memory_writer;

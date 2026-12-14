@@ -1,6 +1,5 @@
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { LIBRARY_TOOLS } from "../library/mcp.js";
 import { freshDatabase, schemaSql } from "../testdb.js";
 import { type Agent, type Call, ScopeError } from "./types.js";
 import { privateTarget, WRITE_TOOLS } from "./writes.js";
@@ -43,29 +42,26 @@ describe.runIf(!!process.env.TEST_DATABASE_URL)("memory_writer's grants", () => 
     // as the live install had it: memory_writer made a member of memory_reader
     await admin.query("DO $$ BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'memory_writer') THEN CREATE ROLE memory_writer NOLOGIN; END IF; END $$");
     await admin.query("GRANT memory_reader TO memory_writer");
-    // and the inserts the retired remember tool needed
+    // and the grants the retired remember and library_mark tools needed
     await admin.query("GRANT INSERT ON memory.items, memory.chunks TO memory_writer");
+    await admin.query("ALTER TABLE memory.cards ADD COLUMN status text, ADD COLUMN status_note text, ADD COLUMN status_by text, ADD COLUMN status_at timestamptz");
+    await admin.query("GRANT SELECT (id), UPDATE (status, status_note, status_by, status_at, updated_at) ON memory.cards TO memory_writer");
     await admin.query(await schemaSql());
     writer = new pg.Pool({ connectionString: db.url, options: "-c role=memory_writer" });
     reader = new pg.Pool({ connectionString: db.url, options: "-c role=memory_reader" });
   }, 60_000);
   afterAll(async () => { await Promise.all([writer?.end(), reader?.end(), admin?.end()]); });
 
-  it("bug: memory_writer inherited memory_reader and could read every item, and kept the inserts remember needed; it has neither, and every write works on its own grants", async () => {
-    expect((await admin.query("SELECT pg_has_role('memory_writer', 'memory_reader', 'MEMBER') AS member, has_table_privilege('memory_writer', 'memory.items', 'SELECT') AS reads, has_table_privilege('memory_writer', 'memory.items', 'INSERT') AS inserts")).rows[0]).toEqual({ member: false, reads: false, inserts: false });
+  it("bug: memory_writer inherited memory_reader and could read every item, and kept the grants remember and library_mark needed; it has none of them, and every write works on its own grants", async () => {
+    expect((await admin.query("SELECT pg_has_role('memory_writer', 'memory_reader', 'MEMBER') AS member, has_table_privilege('memory_writer', 'memory.items', 'SELECT') AS reads, has_table_privilege('memory_writer', 'memory.items', 'INSERT') AS inserts, has_any_column_privilege('memory_writer', 'memory.cards', 'SELECT, UPDATE') AS cards")).rows[0]).toEqual({ member: false, reads: false, inserts: false, cards: false });
     await expect(writer.query("SELECT count(*) FROM memory.items")).rejects.toThrow(/permission denied/);
     await expect(writer.query("INSERT INTO memory.items (id, source, kind, body, hash, at, origin) VALUES ('note:w', 'note', 'note', 'x', 'h', now(), 'note')")).rejects.toThrow(/permission denied/);
 
     const call: Call = { agent: { name: "omp", scopes: ["work", "life", "write"], signer: "omp" }, reader, writer, local: true };
     await admin.query("INSERT INTO memory.items (id, source, kind, body, hash, at, origin) VALUES ('saved:kept', 'saved', 'note', 'Prefers short replies.', 'h', now(), 'event')");
-    const first = { id: "saved:kept" };
-    expect(await WRITE_TOOLS.private!.run(call, { id: first.id })).toMatchObject({ target: first.id, private: true, changed: true });
-    expect(await WRITE_TOOLS.private!.run(call, { id: first.id, private: false })).toMatchObject({ target: first.id, private: false, changed: true });
-    await admin.query("INSERT INTO memory.cards (id, item_id, kind, what, why, model, hash, at) VALUES ('card:' || $1, $1, 'tool', 'w', 'y', 'm', 'h', now())", [first.id]);
-    await LIBRARY_TOOLS.library_mark!.run(call, { id: `card:${first.id}`, status: "tried", note: "worked" });
-    await expect(LIBRARY_TOOLS.library_mark!.run(call, { id: "card:none", status: "tried", note: "x" })).rejects.toThrow(/No card/);
-    const { rows } = await admin.query("SELECT (SELECT count(*)::int FROM memory.items) AS items, (SELECT count(*)::int FROM memory.private) AS private, (SELECT status FROM memory.cards) AS status");
-    expect(rows[0]).toEqual({ items: 1, private: 0, status: "tried" });
+    expect(await WRITE_TOOLS.private!.run(call, { id: "saved:kept" })).toMatchObject({ target: "saved:kept", private: true, changed: true });
+    expect(await WRITE_TOOLS.private!.run(call, { id: "saved:kept", private: false })).toMatchObject({ target: "saved:kept", private: false, changed: true });
+    expect((await admin.query("SELECT count(*)::int AS private FROM memory.private")).rows[0]).toEqual({ private: 0 });
   }, 60_000);
   it("can unmark a private session without granting the writer access to transcript content", async () => {
     await admin.query(`INSERT INTO memory.sessions(id,root_id,harness,original_path,archive_path,source_fingerprint,source_bytes,scope,prompt_count,part_count)

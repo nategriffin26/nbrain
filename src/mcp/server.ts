@@ -4,20 +4,20 @@
 // Never add non-memory tools here.
 //
 // The tools (contract.ts) by layer: search, fetch, changes, sql (the record, verbatim; fetch also opens library cards);
-// person; library, library_mark; save, private (writes); skill_get, skill_save. search and fetch also answer as
+// person; library; save, private (writes); skill_get, skill_save. search and fetch also answer as
 // structuredContent, the shape ChatGPT deep research reads. Skills are also skill:// resources (skills/mcp.ts).
 //
 // Scopes, per token (tokens.json in $MEMORY_MCP_HOME: sha256 of each token, never the token):
 //   work    search/fetch/changes over WORK_SOURCES only, and the token's own agent's part
 //   life    people, private items on request; search/fetch/changes over every source
 //   archive sql (raw SQL over schema memory) and fetch across sources; private fetch still needs life
-//   write   save, private, library_mark, skill_save (signed with the token's signer, never a name the caller
+//   write   save, private, skill_save (signed with the token's signer, never a name the caller
 //           gives)
 // Without tokens.json, a legacy token.sha256 is one full-scope token.
 //
 // Postgres: reads as memory_ro (a member of memory_reader, not a superuser), so sql's RESET ROLE lands on a role that can
-// only SELECT schema memory. Writes go through memory_writer, which may only insert captures, mark and unmark private,
-// and set a card's status (schema.sql).
+// only SELECT schema memory. Writes go through memory_writer, which may only insert captures and mark and unmark private
+// (schema.sql).
 // Kill switch: $MEMORY_MCP_HOME/DISABLED → 503.
 import { appendFileSync, existsSync, renameSync, statSync } from "node:fs";
 import { createAdaptorServer } from "@hono/node-server";
@@ -105,8 +105,8 @@ async function fetchScoped(agent: Agent, id: string, page?: number, privateItems
   if (want.startsWith("card:")) {
     const card = await readCard(reader, want);
     if (!card || (reach && !inReach(reach, await markOf(card.item_id) ?? { source: card.source, agent: null }))) throw new CallerError(`No card ${agent.name} may open has id ${want}.`);
-    const text = [card.what, `Why: ${card.why}`, card.craft ? `Craft: ${card.craft}` : "", card.projects.length ? `Projects: ${card.projects.join(", ")}` : "", `Status: ${card.status}${card.status_note ? ` (${card.status_note})` : ""}`].filter(Boolean).join("\n");
-    return { ...card, text, metadata: { kind: card.kind, status: card.status, source: card.source, item: card.item_id } };
+    const text = [card.what, `Why: ${card.why}`, card.craft ? `Craft: ${card.craft}` : "", card.projects.length ? `Projects: ${card.projects.join(", ")}` : ""].filter(Boolean).join("\n");
+    return { ...card, text, metadata: { kind: card.kind, source: card.source, item: card.item_id } };
   }
   if (reach) {
     const itemId = want.replace(/#\d+$/, "");

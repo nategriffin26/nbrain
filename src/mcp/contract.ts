@@ -2,7 +2,7 @@
 // add tools freely; renaming one or changing its inputs breaks them. The set, by layer:
 //   search, fetch, changes, sql the record, verbatim (search and fetch are also the shape ChatGPT deep research calls)
 //   person                      who someone is
-//   library, library_mark       tools, techniques, references and reads the owner kept, and what came of trying them
+//   library                     tools, techniques, references and reads the owner kept
 //   save, private               writes: keep a thing, keep something out
 //   skill_get, skill_save       how a kind of work is done and how things look
 import * as z from "zod";
@@ -13,7 +13,6 @@ const O = OWNER.name;
 const OS = `${O}'s`;
 
 export const CARD_KINDS = ["tool", "technique", "reference", "idea", "read", "person"] as const;
-export const CARD_STATUSES = ["new", "tried", "adopted", "dropped"] as const;
 export const ITEM_SOURCES = [...WORK_SOURCES, "gmail", "imessage", "calendar", "record", "chat", "note", "home", "dream"];
 /** Models pass one source as a bare string as often as a list; both mean the same filter. */
 const SOURCES = z.preprocess(value => typeof value === "string" ? [value] : value, z.array(z.string()))
@@ -80,7 +79,7 @@ export const MCP_TOOLS = {
       `records: bills, payments, receipts, orders and appointments read out of ${OWNER.their} mail, texts and calendar (id, item_id, type bill|payment|order|appointment|commitment|request|plan|family_date, org, title, amount, currency, due_at, paid_at (a payment's day, an order's day), start_at, end_at, status, ref, at, superseded_by); filter \`superseded_by is null\`: a set one was replaced by a later record or retracted by a correction. ` +
       "items: every text, mail, post, calendar event, chat turn, coding session turn, saved page, note and skill (id, source imessage|gmail|x|calendar|record|chat|omp|saved|skill|note|wiki, kind, thread, title, at, sender, sender_name, from_me, url, body); never select body of many rows. " +
       "item_people(item_id, person_id, role sender|recipient|mentioned|subject); people(id, kind person|org|self, name, aliases jsonb, handles jsonb of emails and phones, relationship). " +
-      `cards: the library (id, item_id, kind ${CARD_KINDS.join("|")}, what, why, craft, projects text[], url, status ${CARD_STATUSES.join("|")}, status_note, at). ` +
+      `cards: the library (id, item_id, kind ${CARD_KINDS.join("|")}, what, why, craft, projects text[], url, at). ` +
       "sessions: full transcript catalog (id, root_id, harness, parent_id, project, cwd, started, ended, prompt_count, part_count, scope). session_parts: redacted message parts (session_id, entry, ordinal, at, role, kind, tool, scope, text); join session_id to sessions.id. Private sessions are excluded. " +
       "Example: select org, count(*), sum(amount) from records where type = 'payment' and org ilike '%venmo%' and superseded_by is null and paid_at >= '2026-01-01' group by org. Open a row's item with fetch.",
     input: z.object({ sql: z.string().describe("One SELECT statement") }),
@@ -92,22 +91,12 @@ export const MCP_TOOLS = {
   },
   library: {
     description:
-      `${OS} library: tools, techniques, design references, ideas, reads and people worth following that ${OWNER.they} bookmarked or saved, each a card saying what it is, why it fits ${OWNER.them}, which projects it bears on, and whether ${OWNER.they} tried it (${CARD_STATUSES.join(", ")}). Design references carry a full-page screenshot and a note on their craft. Look here before picking a tool, library, technique or look ("drag and drop for React", "dense dashboard tables"). When no card is strong, uncarded lists up to five strong raw matches among bookmarks and saves that have no card; open one with fetch. Filters: kind, project, status.`,
+      `${OS} library: tools, techniques, design references, ideas, reads and people worth following that ${OWNER.they} bookmarked or saved, each a card saying what it is, why it fits ${OWNER.them} and which projects it bears on. Design references carry a full-page screenshot and a note on their craft. Look here before picking a tool, library, technique or look ("drag and drop for React", "dense dashboard tables"). When no card is strong, uncarded lists up to five strong raw matches among bookmarks and saves that have no card; open one with fetch. Filters: kind, project.`,
     input: z.object({
       query: z.string().min(1).max(500),
       kind: z.enum(CARD_KINDS).optional(),
       project: z.string().max(200).optional(),
-      status: z.enum(CARD_STATUSES).optional(),
       limit: z.number().optional().describe("Cards, default 8, at most 20"),
-    }),
-  },
-  library_mark: {
-    description:
-      `Record what came of using a library card for ${O}: tried, adopted or dropped, with one line on why. The weekly digest reads it.`,
-    input: z.object({
-      id: z.string().describe("The card id, card:…"),
-      status: z.enum(["tried", "adopted", "dropped"]),
-      note: z.string().min(3).max(300).describe("What happened, in a line"),
     }),
   },
   save: {

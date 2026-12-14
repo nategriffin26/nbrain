@@ -1,7 +1,7 @@
 #!/bin/bash
 # memory-mcp on 127.0.0.1:$MEMORY_MCP_PORT (src/mcp/server.ts). It never gets the superuser DATABASE_URL: only its own
 # roles, from the env file (MEMORY_RO/WRITER_DATABASE_URL) or, with KEYCHAIN_PREFIX set, the macOS login Keychain, which
-# also holds the Workers AI token when the env file does not. Without a writer URL, save, private, library_mark and skill_save are off.
+# also holds the Workers AI token when the env file does not. Without a writer URL, save, private and skill_save are off.
 set -euo pipefail
 export PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
