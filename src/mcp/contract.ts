@@ -1,5 +1,6 @@
 // The memory tools' public contract (names, descriptions, inputs) every connected agent sees. Bots call them by name:
-// add tools freely; renaming one or changing its inputs breaks them. The set, by layer:
+// add tools freely; renaming one, retiring one or changing its inputs breaks them. A retired input is refused, not
+// dropped, so an old call fails instead of quietly asking for something else. The set, by layer:
 //   search, fetch, changes, sql the record, verbatim (search and fetch are also the shape ChatGPT deep research calls)
 //   person                      who someone is
 //   library                     tools, techniques, references and reads the owner kept
@@ -92,7 +93,8 @@ export const MCP_TOOLS = {
   library: {
     description:
       `${OS} library: tools, techniques, design references, ideas, reads and people worth following that ${OWNER.they} bookmarked or saved, each a card saying what it is, why it fits ${OWNER.them} and which projects it bears on. Design references carry a full-page screenshot and a note on their craft. Look here before picking a tool, library, technique or look ("drag and drop for React", "dense dashboard tables"). When no card is strong, uncarded lists up to five strong raw matches among bookmarks and saves that have no card; open one with fetch. Filters: kind, project.`,
-    input: z.object({
+    // strict: the retired status filter fails loudly rather than returning cards of every status
+    input: z.strictObject({
       query: z.string().min(1).max(500),
       kind: z.enum(CARD_KINDS).optional(),
       project: z.string().max(200).optional(),
@@ -101,7 +103,7 @@ export const MCP_TOOLS = {
   },
   save: {
     description:
-      `Keep a web page, article, PDF, video, post or a pasted note/file in ${OS} brain, verbatim: searchable within about a minute, and a library card within minutes (a design site also gets a full-page screenshot). Give one of url, text or file (a path on this machine, local callers only). Pass why (why it is being saved, from the conversation): it is what ${O} will look for later. Use it when ${O} says save this / put this in my brain. Saving the same thing again answers already: true.`,
+      `Keep a web page, article, PDF, video, post or a pasted note/file in ${OS} brain, verbatim: searchable within about a minute, and a library card within minutes (a design site also gets a full-page screenshot). Give one of url, text or file (a path on this machine, local callers only). Pass why (why it is being saved, from the conversation): it is what ${O} will look for later. Use it when ${O} says save this / put this in my brain. Saving the same thing again answers already: true. Every work agent and the library's reading model can read a save, so never use it for your own notes about ${O} or ${OWNER.their} life.`,
     input: z.object({
       url: z.string().optional().describe("A page, article, PDF, YouTube video or X post"),
       text: z.string().optional().describe("A note or pasted text, kept verbatim"),

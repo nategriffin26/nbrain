@@ -6,8 +6,9 @@
   `$BRAIN_HOME/OPERATIONS.md` (default `~/.brain`); read them before touching a live install.
 - Tool names and inputs (`src/mcp/contract.ts`) and each tool's scopes (where it is registered: `src/mcp/server.ts`,
   `writes.ts`, `src/library/mcp.ts`, `src/capture/save.ts`, `src/skills/mcp.ts`) are a public contract: connected bots,
-  and ChatGPT deep research through `search` and `fetch`, call them by name. Add tools freely; renaming one or changing
-  its inputs breaks them.
+  and ChatGPT deep research through `search` and `fetch`, call them by name. Add tools freely; renaming one, retiring one
+  or changing its inputs breaks them. To retire a tool or input, remove the client instructions that name it in the
+  same change, refuse the old input rather than drop it silently, and restart memory-mcp before ingest revokes its grants.
 - Never print secrets: tokens.json stores sha256 only; role passwords live in the env file or the Keychain.
 - Never kill processes by pattern: `pkill -f "tsx src/mcp/server.ts"` also matches the live server. Stop a test server
   by its PID or `lsof -tiTCP:<port> -sTCP:LISTEN`.
