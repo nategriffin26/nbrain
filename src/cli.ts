@@ -16,7 +16,7 @@ const COMMANDS: Record<string, Command> = {
   weekly: ["print this week's Sunday message  [--send]", async () => (await import("./weekly.js")).weeklyCommand],
   omp: ["read new omp sessions now", async () => (await import("./connectors/omp.js")).ompCommand],
   "session-ingest": ["archive and index new or changed harness sessions and bot threads", async () => (await import("./sessions/cli.js")).sessionIngestCommand],
-  eval: ["retrieval eval: facts found in the top 10  [questions.json]", async () => (await import("./eval/recall.js")).evalCommand],
+  eval: ["four-layer eval: where each answer is lost  [questions.json] [--no-judge]", async () => (await import("./eval/recall.js")).evalCommand],
 };
 
 async function searchCommand(args: string[]): Promise<void> {

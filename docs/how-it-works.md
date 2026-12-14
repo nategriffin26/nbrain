@@ -226,10 +226,25 @@ A style becomes the default only when you say so; the brief points to it for scr
 
 ## The eval
 
-`nbrain eval questions.json` runs each question through the same search agents get (all sources, judged, 10 results). A question passes only if every expected fact appears in the results, so no model grades it. Each miss names the stage that lost it. A miss whose fact is no longer anywhere in memory is `stale`: a question to update, not a search failure.
+`nbrain eval questions.json` asks the record each question and reports, for every answer, the first layer that lost it. No model grades any of it:
+
+1. **Capture**: the expected items are still in memory and visible to search (not private or hidden). Whether the answer ever reached memory from its source is a label, `capture`, since no search can see a source nbrain never read.
+2. **Representation**: each expected fact is in an expected item's own fields (title, sender, recipients, link, the people on it, its day and time as results print them, body), not merely somewhere in memory.
+3. **Retrieval**: a search shows an expected item, as a hit, a look-alike folded into one or a line of a text's conversation. A miss names the stage that lost it: `candidates` (no channel found it), `fused N` (fusion ranked it Nth, past the results) or `judged out` (fused within the results, then pushed out by the judge or the strong-first order).
+4. **Delivery**: every expected fact shows in the results an agent reads, without a fetch. This is the check the eval has always counted as recall (`ok`). A miss whose fact is no longer anywhere in memory is `stale`: a question to update, not a search failure.
+5. **Utilization**: whether the agent's reply used what came back correctly, labelled as `utilization`.
 
 ```json
-{ "questions": [{ "id": "saved-1", "category": "saved", "query": "how much did context per chunk cut retrieval failures", "facts": ["49%"] }] }
+{ "questions": [
+  { "id": "saved-1", "category": "saved", "query": "how much did context per chunk cut retrieval failures", "facts": ["49%"] },
+  { "id": "moment-7", "category": "money", "source": "money", "at": "2026-11-05T16:32:31Z",
+    "calls": [{ "query": "lantern order total", "source": ["gmail"], "limit": 3 }],
+    "expected": ["gmail:18c2f0a1"], "facts": ["$42.10"], "capture": "captured", "utilization": "correct", "lost": "none" }
+] }
 ```
 
-Run `nbrain eval` to check search against `$BRAIN_HOME/eval/memory-v2.json` or `EVAL_QUESTIONS`. Results go to `$BRAIN_HOME/eval/recall-<time>.json`.
+A question taken from a real moment carries when it was asked (`at`) and the searches the agent made then (`calls`: `query` with `person`, `source`, `from`, `to`, `exact`, `limit`), so it needs no `query` of its own. Every search runs as of `at`: dates in a query count from that moment, and a search that names no end date ends there. A search that names its own end date keeps it, so an agent asking about next week's events still finds them. Retrieval takes the best rank across the question's own query and its calls; delivery counts a fact shown by any of them.
+
+`source` is the family a question is counted under (texts, mail, money …). `capture` is `captured`, `partial` (the part the facts cover was stored) or `missed`. `utilization` is `correct`, `partial`, `wrong`, `unsupported`, `ignored` or `honest_no_answer`; the last means the reply said nothing was found, so it is not judged. `lost` is the labelled first loss, which the summary compares with the eval's. A question the record cannot answer (`absent`) passes only when none of its searches returns a strong hit.
+
+Run `nbrain eval` to check search against `$BRAIN_HOME/eval/memory-v2.json` or `EVAL_QUESTIONS`. The summary counts each layer's passes over the questions it could check and where each question first lost its answer, overall and per `source`, with how often that agrees with the labels. `$BRAIN_HOME/eval/recall-<time>.json` keeps each question's layers, ranks and missing facts. Search's judge runs as it does for agents; `--no-judge` leaves it out, for a quicker comparison of one change with the last.

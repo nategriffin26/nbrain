@@ -131,4 +131,4 @@ Put `bin/` on your `PATH` to type `nbrain`. `nbrain help` lists them:
 | `weekly [--send]` | Prints this week's Sunday message, or sends it |
 | `omp` | Reads new omp sessions now |
 | `session-ingest` | Archives and indexes new or changed sessions. Run once on upgrade to correct older worker launches. The event indexer refreshes those turns without changing their dates or the archive. |
-| `eval [questions.json]` | The retrieval eval |
+| `eval [questions.json] [--no-judge]` | The four-layer eval: where each answer is lost, from capture to the agent's use of it |

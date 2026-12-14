@@ -1,27 +1,75 @@
-// Recall checks every expected fact against the same ten results agents see. Misses name the stage that lost the answer.
+// The eval asks the record questions and says where each answer is lost, layer by layer: capture (its expected items are
+// in memory, and visible to search), representation (each expected fact is in those items' own fields), retrieval (a
+// search showed one of them), delivery (every fact shows in the results an agent reads, without a fetch) and utilization
+// (whether the agent's reply used it correctly). No model grades any of it: what no search can recompute, whether the
+// answer reached memory at all and how a reply used it, is labelled in the question file by someone who read the sources.
+// A question from a real moment carries when it was asked (`at`) and the searches the agent made (`calls`), replayed as of
+// then.
 // A question the record cannot answer (`absent`: a false premise, a thing that never happened) passes only when search
 // says nothing strong: an honest "nothing" is what the asker needs, and a confident wrong hit is the failure.
 // The owner's question file and recall-<date>.json live in BRAIN_HOME/eval.
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import pg, { type Pool } from "pg";
-import { BRAIN_HOME } from "../config.js";
-import { renderResults, search, type SearchInput, type SearchResult } from "../memory/search.js";
+import { BRAIN_HOME, ZONE } from "../config.js";
+import { CallerError } from "../errors.js";
+import { renderResults, search, visibleSql, type SearchInput, type SearchResult } from "../memory/search.js";
 
-/** `filters` are part of the question ("… in 2025" with from/to): a question asked without them is a different one. */
-export interface Question { id: string; category: string; set?: string; query: string; expected?: string[]; facts?: string[]; absent?: boolean; filters?: Pick<SearchInput, "person" | "source" | "from" | "to"> }
-export interface Result { id: string; category: string; set: string; absent?: true; ok: boolean; stage: string; missing: string[]; gold: string[]; top: string[]; ms: number }
+/** A search an agent made, replayed as it was made. */
+export type Call = Pick<SearchInput, "query" | "person" | "source" | "from" | "to" | "exact" | "limit">;
+/** Whether the answer reached memory at all (`partial`: the part the question checks did, the rest never did). */
+export type CaptureLabel = "captured" | "partial" | "missed";
+/** How the agent's reply used what came back (`honest_no_answer`: said it found nothing, so the loss is upstream). */
+export type UseLabel = "correct" | "partial" | "wrong" | "unsupported" | "ignored" | "honest_no_answer";
+export const LAYERS = ["capture", "representation", "retrieval", "delivery", "utilization"] as const;
+export type Layer = typeof LAYERS[number];
+/** The first layer that lost a question's answer: `none` when none did, `absent` when the record holds no answer. */
+export type Lost = Layer | "none" | "absent";
+
+/** `filters` are part of the question ("… in 2025" with from/to): a question asked without them is a different one.
+ *  `source` is the family it is counted under (texts, mail, money …). `capture`, `utilization` and `lost` (the first
+ *  layer that lost the answer, compared with the eval's) are labels. A question with `calls` needs no `query` of its own. */
+export interface Question {
+  id: string; category: string; set?: string; source?: string; query?: string; filters?: Pick<SearchInput, "person" | "source" | "from" | "to">;
+  at?: string; calls?: Call[]; expected?: string[]; facts?: string[]; absent?: boolean;
+  capture?: CaptureLabel; utilization?: UseLabel; lost?: Lost;
+}
+/** One search a question ran: `rank` of its first result showing a gold item, or else the `stage` that lost them. */
+export interface Searched { call?: number; query: string; rank?: number; stage?: string; error?: string }
+/** `ok`, `stage` and `missing` are recall as this eval has always counted it (delivery); `layers` holds each layer's
+ *  verdict (null: nothing to check) and `lost` the first false one. `gone`: expected items no longer in memory; `hidden`:
+ *  ones search may not show; `unrepresented`: facts in none of the expected items' own fields; `rank`: the best search's. */
+export interface Result {
+  id: string; category: string; set: string; source?: string; absent?: true; ok: boolean; stage: string; missing: string[]; gold: string[]; top: string[]; ms: number;
+  layers: Record<Layer, boolean | null>; lost: Lost; labelled?: Lost; gone?: string[]; hidden?: string[]; unrepresented?: string[]; rank?: number; searches: Searched[];
+}
+/** An expected item as stored: whether search may show it, and its own fields as one text (title, thread, sender,
+ *  recipients, link, the people on it, its day and time as results print them, body). */
+export interface Stored { id: string; visible: boolean; text: string }
+/** A search the eval ran, with what came back, or the `error` search refused its input with. */
+export interface Ran { input: SearchInput; call?: number; found?: SearchResult; error?: string }
 
 const normal = (text: string) => text.toLowerCase().replace(/[\u2018\u2019]/g, "'").replace(/[^a-z0-9$@+.']+/g, " ").trim();
 
-/** Expected ids still in the record, plus items quoting the rarest expected fact. */
-async function goldOf(pool: pg.Pool, question: Question): Promise<string[]> {
-  const expected = (question.expected ?? []).map(id => id.replace(/#\d+$/, ""));
-  const { rows: items } = await pool.query<{ id: string }>("SELECT id FROM memory.items WHERE id = ANY($1)", [expected]);
-  const rarest = [...(question.facts ?? [])].sort((a, b) => b.length - a.length)[0];
-  const { rows: quoting } = rarest && rarest.length >= 8
-    ? await pool.query<{ item_id: string }>("SELECT DISTINCT item_id FROM memory.chunks c WHERE c.text ### $1::text AND c.text ILIKE $2 LIMIT 20", [rarest, `%${rarest}%`])
-    : { rows: [] };
-  return [...new Set([...items.map(row => row.id), ...quoting.map(row => row.item_id)])];
+const expectedOf = (question: Question) => [...new Set((question.expected ?? []).map(id => id.replace(/#\d+$/, "")))];
+
+async function storedOf(pool: pg.Pool, ids: readonly string[]): Promise<Stored[]> {
+  const { rows } = await pool.query<{ id: string; visible: boolean; at: Date | string; text: string }>(
+    `SELECT i.id, (${visibleSql("i")}) AS visible, i.at, concat_ws(' ', i.title, i.thread_title, i.sender, i.sender_name, i.recipients::text, i.url,
+       (SELECT string_agg(p.name, ' ') FROM memory.item_people r JOIN memory.people p ON p.id = r.person_id WHERE r.item_id = i.id), i.body) AS text
+     FROM memory.items i WHERE i.id = ANY($1)`, [ids]);
+  return rows.map(({ id, visible, at, text }) => {
+    const when = new Date(at);
+    const day = when.toLocaleDateString("en-US", { timeZone: ZONE, month: "short", day: "numeric", year: "numeric" });
+    return { id, visible, text: `${text} ${day} ${when.toLocaleTimeString("en-US", { timeZone: ZONE, hour: "numeric", minute: "2-digit" })}` };
+  });
+}
+
+/** Items quoting the rarest expected fact: what retrieval looks for when a question names no expected items. */
+async function quoting(pool: pg.Pool, facts: readonly string[]): Promise<string[]> {
+  const rarest = [...facts].sort((a, b) => b.length - a.length)[0];
+  if (!rarest || rarest.length < 8) return [];
+  const { rows } = await pool.query<{ item_id: string }>("SELECT DISTINCT item_id FROM memory.chunks c WHERE c.text ### $1::text AND c.text ILIKE $2 LIMIT 20", [rarest, `%${rarest}%`]);
+  return rows.map(row => row.item_id);
 }
 
 /** Whether memory still holds `fact` word for word, as the eval checks hits: chunks with all of its words (BM25), then
@@ -40,51 +88,124 @@ async function held(pool: pg.Pool, fact: string): Promise<boolean> {
   return (rowCount ?? 0) > 0;
 }
 
-/** An absent question passes on nothing strong, whatever its (empty) facts; any other on every fact shown. */
-export function scoreQuestion(question: Question, found: Pick<SearchResult, "results" | "nothing_strong">): { ok: boolean; missing: string[] } {
-  if (question.absent) return { ok: found.nothing_strong === true, missing: [] };
-  const shown = normal(renderResults(found.results));
+/** An absent question passes on nothing strong from every search it ran, whatever its (empty) facts; any other on every
+ *  fact shown somewhere in their results. */
+export function scoreQuestion(question: Question, found: readonly Pick<SearchResult, "results" | "nothing_strong">[]): { ok: boolean; missing: string[] } {
+  if (question.absent) return { ok: found.every(each => each.nothing_strong === true), missing: [] };
+  const shown = found.map(each => normal(renderResults(each.results))).join("\n");
   const missing = (question.facts ?? []).filter(fact => !shown.includes(normal(fact)));
   return { ok: missing.length === 0, missing };
 }
 
-/** The search a question asks: its query, with its own filters, over the ten results agents see. */
-export function searchInput(question: Question): SearchInput {
-  return { ...question.filters, query: question.query, limit: 10, trace: true };
+/** The searches a question asks: its own query with its own filters over the ten results agents see, then each call the
+ *  agent made, as made. Asked at a moment, each runs as of then: dates in its query count from that moment, and one that
+ *  names no end date ends there (one that does keeps it: an agent asking about next week's events named the week). */
+export function searchesOf(question: Question, judge = true): { input: SearchInput; call?: number }[] {
+  const asked: { input: SearchInput; call?: number }[] = [
+    ...(question.query === undefined ? [] : [{ input: { ...question.filters, query: question.query, limit: 10 } }]),
+    ...(question.calls ?? []).map((input, call) => ({ input, call })),
+  ];
+  return asked.map(({ input, call }) => ({
+    input: { ...input, ...(question.at && !input.to ? { to: question.at } : {}), ...(judge ? {} : { judge: false }), trace: true },
+    ...(call === undefined ? {} : { call }),
+  }));
 }
 
-export async function runRecall(pool: pg.Pool, questions: readonly Question[]): Promise<Result[]> {
+/** Where one search left the gold items: the rank of its first result showing one, else `candidates` (no channel found
+ *  any), `fused N` (fusion ranked the best Nth, past the results) or `judged out` (fused within the results, then pushed
+ *  out by the judge or the strong-first order). */
+function located({ input, found }: Ran, gold: readonly string[]): { rank?: number; stage?: string } {
+  if (!found || gold.length === 0) return {};
+  const { shown, fused } = found.trace!;
+  const at = shown.findIndex(ids => ids.some(id => gold.includes(id)));
+  if (at >= 0) return { rank: at + 1 };
+  const best = Math.min(...gold.map(id => fused.indexOf(id)).filter(rank => rank >= 0)) + 1;
+  return { stage: !Number.isFinite(best) ? "candidates" : best <= (input.limit ?? 10) ? "judged out" : `fused ${best}` };
+}
+
+/** Closest to the results first: judged out, then the best fused rank, then never a candidate. */
+const nearness = (stage: string) => stage === "judged out" ? 0 : stage.startsWith("fused ") ? Number(stage.slice(6)) : Infinity;
+
+function used(label: UseLabel | undefined): boolean | null {
+  switch (label) {
+    case "correct": return true;
+    case "partial": case "wrong": case "unsupported": case "ignored": return false;
+    case "honest_no_answer": case undefined: return null;
+  }
+}
+
+/** Every layer's verdict for one question, from its expected items as stored, the gold items retrieval looks for (the
+ *  visible expected items, or items quoting its rarest fact when it names none) and the searches it ran. `stage` is the
+ *  legacy diagnosis, short of `stale`, which needs the whole record. */
+export function layersOf(question: Question, stored: readonly Stored[], gold: readonly string[], ran: readonly Ran[]): Omit<Result, "id" | "category" | "set" | "source" | "absent" | "ms" | "labelled"> {
+  const found = ran.flatMap(each => each.found ?? []);
+  const { ok, missing } = scoreQuestion(question, found);
+  const searches = ran.map((each): Searched => ({ ...(each.call === undefined ? {} : { call: each.call }), query: each.input.query, ...(each.error ? { error: each.error } : located(each, gold)) }));
+  const ranks = searches.flatMap(each => each.rank ?? []);
+  const rank = ranks.length ? Math.min(...ranks) : undefined;
+  const top = question.absent ? found.flatMap(each => each.results).filter(hit => hit.strength === "strong").map(hit => hit.id).slice(0, 5) : (found[0]?.results ?? []).slice(0, 5).map(hit => hit.id);
+  const utilization = used(question.utilization);
+  if (question.absent) {
+    const layers = { capture: null, representation: null, retrieval: null, delivery: null, utilization };
+    return { ok, stage: ok ? "ok" : "strong", missing, gold: [], top, layers, lost: "absent", searches };
+  }
+  const facts = question.facts ?? [];
+  const expected = expectedOf(question);
+  const gone = expected.filter(id => !stored.some(item => item.id === id));
+  const hidden = stored.filter(item => !item.visible).map(item => item.id);
+  const capture = question.capture === "missed" ? false : expected.length ? gone.length + hidden.length === 0 : question.capture ? true : null;
+  const own = stored.map(item => normal(item.text));
+  const unrepresented = stored.length ? facts.filter(fact => !own.some(text => text.includes(normal(fact)))) : [];
+  const retrieval = gold.length && found.length ? rank !== undefined : null;
+  const layers = { capture, representation: stored.length ? unrepresented.length === 0 : null, retrieval, delivery: found.length ? ok : null, utilization };
+  const lost = LAYERS.find(layer => layers[layer] === false) ?? "none";
+  const lostBy = searches.flatMap(each => each.stage ?? []).sort((a, b) => nearness(a) - nearness(b))[0];
+  const stage = ok ? "ok" : ran.length === 0 ? "no search" : found.length === 0 ? "error" : gold.length === 0 ? "no gold" : retrieval ? "quote" : lostBy!;
+  return {
+    ok, stage, missing, gold: [...gold], top, layers, lost, searches,
+    ...(gone.length ? { gone } : {}), ...(hidden.length ? { hidden } : {}), ...(unrepresented.length ? { unrepresented } : {}), ...(rank === undefined ? {} : { rank }),
+  };
+}
+
+export async function runRecall(pool: pg.Pool, questions: readonly Question[], { judge = true } = {}): Promise<Result[]> {
   const results: Result[] = [];
   for (const question of questions.filter(each => each.absent || (each.facts?.length ?? 0) > 0)) {
+    const now = question.at === undefined ? undefined : new Date(question.at);
+    if (now && Number.isNaN(now.getTime())) throw new Error(`${question.id}: at is not a time: ${question.at}`);
+    const expected = question.absent ? [] : expectedOf(question);
+    const stored = expected.length ? await storedOf(pool, expected) : [];
+    const gold = question.absent ? [] : expected.length ? stored.filter(item => item.visible).map(item => item.id) : await quoting(pool, question.facts ?? []);
     const started = Date.now();
-    const found = await search(pool, searchInput(question));
+    const ran: Ran[] = [];
+    for (const each of searchesOf(question, judge)) {
+      try {
+        ran.push({ ...each, found: await search(pool, each.input, now) });
+      } catch (error) {
+        // a call the agent made with input search refuses (a date it cannot read) came back with nothing
+        if (!(error instanceof CallerError)) throw error;
+        ran.push({ ...each, error: error.message });
+      }
+    }
     const ms = Date.now() - started;
-    const { results: hits, trace } = found;
-    const { ok, missing } = scoreQuestion(question, found);
-    if (question.absent) {
-      // the strong hits are what answered a question with no answer
-      const strong = hits.filter(hit => hit.strength === "strong").map(hit => hit.id);
-      results.push({ id: question.id, category: question.category, set: question.set ?? "", absent: true, ok, stage: ok ? "ok" : "strong", missing, gold: [], top: strong.slice(0, 5), ms });
-      continue;
-    }
-    let stage = "ok";
-    let gold: string[] = [];
-    if (!ok) {
-      gold = await goldOf(pool, question);
-      const fused = Math.min(...gold.map(id => trace!.fused.indexOf(id)).filter(rank => rank >= 0)) + 1;
-      // a fact no longer anywhere in memory (a note rewritten as the truth changed, an item gone) is the question's fault
-      const gone = (await Promise.all(missing.map(fact => held(pool, fact)))).some(found => !found);
-      stage = gone ? "stale" : gold.length === 0 ? "no gold" : hits.some(hit => gold.includes(hit.id)) ? "quote" : Number.isFinite(fused) ? `fused ${fused}` : "candidates";
-    }
-    results.push({ id: question.id, category: question.category, set: question.set ?? "", ok, stage, missing, gold, top: hits.slice(0, 5).map(hit => hit.id), ms });
+    const scored = layersOf(question, stored, gold, ran);
+    // a fact no longer anywhere in memory (a note rewritten as the truth changed, an item gone) is the question's fault
+    const stale = scored.layers.delivery === false && (await Promise.all(scored.missing.map(fact => held(pool, fact)))).some(found => !found);
+    results.push({
+      id: question.id, category: question.category, set: question.set ?? "", ...(question.source ? { source: question.source } : {}), ...(question.absent ? { absent: true as const } : {}),
+      ...scored, ...(stale ? { stage: "stale" } : {}), ms, ...(question.lost ? { labelled: question.lost } : {}),
+    });
   }
   return results;
 }
 
-/** `ok`/`n` count the answerable questions; `abstain` the ones with no answer, kept apart so recall stays comparable
- *  with runs before they existed. */
+const LOSSES: readonly Lost[] = [...LAYERS, "none", "absent"];
+
+/** `ok`/`n` count the answerable questions that ran a search; `abstain` the ones with no answer, kept apart so recall
+ *  stays comparable with runs before they existed. `layers` counts each layer's passes over the questions it could check,
+ *  `lost` (and per family, `bySource`) where each question first lost its answer, and `labelled` how often that agrees
+ *  with the label. */
 export function summarize(all: readonly Result[]) {
-  const results = all.filter(each => !each.absent);
+  const results = all.filter(each => !each.absent && each.stage !== "no search");
   const absent = all.filter(each => each.absent);
   const tally = (key: (result: Result) => string) => {
     const out: Record<string, string> = {};
@@ -95,34 +216,61 @@ export function summarize(all: readonly Result[]) {
   const stages: Record<string, number> = {};
   for (const each of results.filter(result => !result.ok)) { const kind = each.stage.replace(/ \d+$/, ""); stages[kind] = (stages[kind] ?? 0) + 1; }
   const stale = results.filter(each => each.stage === "stale").map(each => each.id);
+  const layers = Object.fromEntries(LAYERS.map(layer => {
+    const checked = all.filter(each => each.layers[layer] !== null);
+    return [layer, `${checked.filter(each => each.layers[layer]).length}/${checked.length}`];
+  }));
+  const losses = (group: readonly Result[]) => Object.fromEntries(LOSSES.map(lost => [lost, group.filter(each => each.lost === lost).length]));
+  const families = Object.entries(Object.groupBy(all.filter(each => each.source), each => each.source!));
+  const labelled = all.filter(each => each.labelled);
+  const differ = labelled.filter(each => each.labelled !== each.lost).map(each => each.id);
   return {
     n: results.length, ok: results.filter(each => each.ok).length, stale: stale.length,
     ...(absent.length ? { abstain: { n: absent.length, ok: absent.filter(each => each.ok).length } } : {}),
     // Summary consumers get a short list of questions to update, by id.
     ...(stale.length ? { needsUpdate: stale.join(", ").slice(0, 120) } : {}),
     medianMs: ms[Math.floor(ms.length / 2)] ?? 0, p90Ms: ms[Math.floor(ms.length * 0.9)] ?? 0, bySet: tally(each => each.set || "-"), byCategory: tally(each => each.category), stages,
+    layers, lost: losses(all),
+    ...(families.length ? { bySource: Object.fromEntries(families.map(([name, group]) => [name, `${group!.length}: ${Object.entries(losses(group!)).flatMap(([lost, n]) => n ? [`${lost} ${n}`] : []).join(", ")}`])) } : {}),
+    ...(labelled.length ? { labelled: { agree: `${labelled.length - differ.length}/${labelled.length}`, ...(differ.length ? { differ: differ.join(", ").slice(0, 120) } : {}) } } : {}),
   };
 }
 
 const QUESTIONS = process.env.EVAL_QUESTIONS ?? `${BRAIN_HOME}/eval/memory-v2.json`;
 
-async function evaluate(pool: Pool, file = QUESTIONS) {
+async function evaluate(pool: Pool, file = QUESTIONS, judge = true) {
   const { questions } = JSON.parse(await readFile(file, "utf8")) as { questions: Question[] };
-  const results = await runRecall(pool, questions);
+  const results = await runRecall(pool, questions, { judge });
   const summary = summarize(results);
   const out = `${BRAIN_HOME}/eval/recall-${new Date().toISOString().slice(0, 16).replace(/[:T]/g, "-")}.json`;
   // The question file is provenance, not a result.
   await mkdir(`${BRAIN_HOME}/eval`, { recursive: true });
-  await writeFile(out, JSON.stringify({ summary, questions: file, results }, null, 1));
+  await writeFile(out, JSON.stringify({ summary, questions: file, judge, results }, null, 1));
   return { summary, results, out };
 }
 
+/** What lost a question's answer, in a line. */
+function why(result: Result): string {
+  switch (result.lost) {
+    case "capture": return result.gone ? `not in memory: ${result.gone.join(", ")}` : result.hidden ? `hidden from search: ${result.hidden.join(", ")}` : "labelled missed";
+    case "representation": return `not in its items: ${JSON.stringify(result.unrepresented)}`;
+    case "retrieval": return result.stage;
+    case "delivery": return `${result.stage}, missing ${JSON.stringify(result.missing)}`;
+    case "utilization": return "the reply, as labelled";
+    case "absent": return `answered by ${result.top.join(", ")}`;
+    case "none": return result.stage;
+  }
+}
+
 export async function evalCommand(args: string[]): Promise<void> {
+  const judge = !args.includes("--no-judge");
   const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL, max: 4 });
   try {
-    const { summary, results, out } = await evaluate(pool, args[0]);
+    const { summary, results, out } = await evaluate(pool, args.find(arg => !arg.startsWith("--")), judge);
     console.info(JSON.stringify(summary, null, 1));
-    for (const each of results.filter(result => !result.ok)) console.info(`${each.id} ${each.stage} ${each.absent ? `answered by ${each.top.join(", ")}` : `missing ${JSON.stringify(each.missing)}`}`);
+    for (const each of results.filter(result => result.absent ? !result.ok : result.lost !== "none" || !result.ok && result.stage !== "no search")) {
+      console.info(`${each.id} ${each.lost}${each.labelled && each.labelled !== each.lost ? ` (labelled ${each.labelled})` : ""}: ${why(each)}`);
+    }
     console.info(`→ ${out}`);
   } finally {
     await pool.end();

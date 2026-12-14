@@ -23,7 +23,8 @@ import { type Reach, reachSql } from "../mcp/types.js";
 
 /** `judge: false` skips the judge; search keeps it (on the recall eval it found 124 of 172 against 120 without, where
  *  101 answerable questions got nothing strong).
- *  `trace` returns each stage's items (the eval, src/eval/recall.ts, says where a miss was lost). `private` lets in what
+ *  `trace` returns each stage's items and the items each result shows (itself, the look-alikes folded into it, its
+ *  conversation's lines), so the eval (src/eval/recall.ts) can say where a miss was lost. `private` lets in what
  *  the owner marked private (memory.private), left out otherwise. `cards`: only items with a library card that matches
  *  (memory.cards; project matches any of the card's projects). `exact`: the query word for word (case-insensitive) in an
  *  item's text or title, newest first, every match strong. `reach`: only what a token that does not read every item may
@@ -35,7 +36,7 @@ export interface SearchInput { query: string; person?: string; source?: string[]
  *  value current survives the fold; `more` is their count. */
 export interface Result { id: string; chunk: string; title: string; url?: string; date: string; who: string; source: string; kind: string; context?: string; record?: string; quote: string; strength: "strong" | "weak"; more?: number; folded?: { id: string; date: string; title: string }[]; why: string }
 /** `results` (with id, title, url) is also the shape ChatGPT's deep research reads. `nothing_strong`: no result is strong. */
-export interface SearchResult { results: Result[]; nothing_strong?: true; person?: { id: string; name: string; close?: true }[]; people?: { id: string; name: string }[]; date?: string; ms: number; channels: Record<string, number>; trace?: { channels: Record<string, string[]>; fused: string[] } }
+export interface SearchResult { results: Result[]; nothing_strong?: true; person?: { id: string; name: string; close?: true }[]; people?: { id: string; name: string }[]; date?: string; ms: number; channels: Record<string, number>; trace?: { channels: Record<string, string[]>; fused: string[]; shown: string[][] } }
 
 const RRF_K = 60;
 const CHANNEL_TOP = 100;
@@ -424,13 +425,18 @@ export async function search(pool: Pool, input: SearchInput, now = new Date()): 
   return {
     results, ...(!results.some(row => row.strength === "strong" || row.source === "omp") ? { nothing_strong: true as const } : {}), ...(person ? { person: person.map(({ id, name, close }) => ({ id, name, ...(close ? { close } : {}) })) } : {}), ...(named.length ? { people: named.map(({ id, name }) => ({ id, name })) } : {}),
     ...(date ? { date: date.label } : {}), ms: Date.now() - started, channels: Object.fromEntries(Object.entries(channels).map(([name, list]) => [name, list.length])),
-    ...(input.trace ? { trace: { channels: Object.fromEntries(Object.entries(channels).map(([name, list]) => [name, [...new Set(list.map(each => each.item))]])), fused: fusedOrder } } : {}),
+    ...(input.trace ? { trace: { channels: Object.fromEntries(Object.entries(channels).map(([name, list]) => [name, [...new Set(list.map(each => each.item))]])), fused: fusedOrder, shown: shownItems(entries) } } : {}),
   };
 }
 
 interface HitRow { id: number; item_id: string; part: number; start_at: number; text: string; context: string; title: string; at: Date; who: string; source: string; kind: string; origin: string; url: string | null; thread: string | null; same_as: string | null; org: string | null; ref: string | null }
 
 interface HitGroup { row: HitRow; lines?: Line[]; joined: boolean; more: number; folded: NonNullable<Result["folded"]> }
+
+/** The items each hit shows, by id: itself, the look-alikes folded into it and its conversation's lines. */
+function shownItems(entries: readonly HitGroup[]): string[][] {
+  return entries.map(({ row, lines, folded }) => [...new Set([row.item_id, ...folded.map(each => each.id), ...shownLines(lines ?? [], row).map(line => line.id)])]);
+}
 
 async function groupHits(pool: Pool, candidates: HitRow[], talk: Map<string, Line[]>, limit: number, input: SearchInput, includeCodes: boolean): Promise<HitGroup[]> {
   const entries: HitGroup[] = [];
@@ -493,7 +499,7 @@ async function exactSearch(pool: Pool, input: SearchInput, where: string, sql: S
   const results = await renderHits(pool, entries, [], row => ({ text: row.text, strength: "strong", why: "exact" }), input.query);
   const ids = candidates.map(row => row.item_id);
   return { results, ...(results.length ? {} : { nothing_strong: true }), channels: { exact: candidates.length },
-    ...(input.trace ? { trace: { channels: { exact: ids }, fused: ids } } : {}) };
+    ...(input.trace ? { trace: { channels: { exact: ids }, fused: ids, shown: shownItems(entries) } } : {}) };
 }
 
 /** A ranked chunk and the best quote in its document need not even be on the same page.
@@ -581,11 +587,16 @@ async function span(pool: Pool, hit: HitRow, from: Date, to: Date, input: Search
   return rows.map(line => ({ ...line, at: new Date(line.at) }));
 }
 
+/** A conversation's lines a hit shows: its own, and the neighbours Messages kept text for (an attachment, "�", is left out). */
+function shownLines(lines: readonly Line[], hit: HitRow): Line[] {
+  return lines.filter(line => line.id === hit.item_id || !/^[\s\uFFFC\uFFFD]*$/.test(line.body));
+}
+
 /** A conversation as short lines, "9:14 AM Sam: …" (with the day when it is not the hit's); the hit's own line quotes its
- *  best window. A neighbour Messages kept no text for (an attachment, "�") is left out. */
+ *  best window. */
 function renderTalk(lines: readonly Line[], hit: HitRow, quote: string): string {
   const day = (at: Date) => at.toLocaleDateString("en-US", { timeZone: ZONE, month: "short", day: "numeric" });
-  return lines.filter(line => line.id === hit.item_id || !/^[\s\uFFFC\uFFFD]*$/.test(line.body)).map(line => {
+  return shownLines(lines, hit).map(line => {
     const flat = line.id === hit.item_id ? quote : cleanText(line.body).replace(/\s+/g, " ").trim();
     const text = line.id !== hit.item_id && flat.length > TEXT_CHARS ? `${flat.slice(0, TEXT_CHARS).trimEnd()}…`.toWellFormed() : flat;
     return `${day(line.at) === day(hit.at) ? "" : `${day(line.at)}, `}${line.at.toLocaleTimeString("en-US", { timeZone: ZONE, hour: "numeric", minute: "2-digit" })} ${line.who || "?"}: ${text}`;
