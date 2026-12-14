@@ -99,11 +99,11 @@ To regroup existing receipts and orders once after updating, run `psql "$DATABAS
 
 ## The library
 
-Every X bookmark and saved page is read once per version by the reading model, with the owner's work profile files (`basics.md`, `tastes.md`, `goals.md`, `projects.md`, `outputs.md`) and `now.md` from the context repo in hand, and either becomes a card or is set aside as not worth one. The owner keeps those files by hand; nothing in nbrain writes them. Research notes stay record only. A card has:
+Every X bookmark and saved page is read once per version by the reading model, with the owner's work profile files (`basics.md`, `tastes.md`, `goals.md`, `projects.md`, `outputs.md`) from the context repo in hand, and either becomes a card or is set aside as not worth one. The owner keeps those files by hand; nothing in nbrain writes them. The model gets only the owner's own lines: a line whose comment cites an item, written by the retired curator, is left out, because nothing removes it once that item is marked private. Research notes stay record only. A card has:
 
 - `kind`: tool, technique, reference, idea, read or person.
 - `what` it is and `why` it fits the owner, a sentence each; they become every chunk's context line, so plain search finds the item by them.
-- `projects` it bears on, from `now.md`'s blocks and the names `projects.md` lines lead with; a save's `project` comes first.
+- `projects` it bears on, from the names `projects.md` lines lead with; a save's `project` comes first.
 - `craft`, for a reference: what is good about it in terms of type, layout, motion, density or colour.
 
 Each reference card whose link is a web page gets captures under `$BRAIN_HOME/captures`: a full-page screenshot and, when the page moves on load, a ten-second WebM recording. Google Chrome runs headless in a throwaway profile for each page. A page that is not a web page, or fails, is marked and not tried again. Without Chrome the run stops, logs it, and leaves the cards to try later.

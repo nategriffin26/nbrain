@@ -1,5 +1,5 @@
 // The library: one card per X bookmark or saved page worth keeping. triageCards reads each item once per version (its
-// hash) on the reading model with the owner's profile and now.md in hand, and writes a card (memory.cards) or notes the
+// hash) on the reading model with the owner's own profile lines in hand, and writes a card (memory.cards) or notes the
 // item as not worth one (memory.uncarded). A saved page's enrichment (capture/enrich.ts) comes from the same call. The
 // card's what and why become every chunk's context line, so plain search finds the item by what it is and why it was kept.
 // findCards is search over carded items (search's cards filter), each result with its card.
@@ -7,7 +7,7 @@ import type { Pool } from "pg";
 import { OWNER } from "../config.js";
 import { ENRICH_PROMPT, type Enriched, enrichedChunks, enrichmentInput, parseEnrichment, usedTags } from "../capture/enrich.js";
 import { canonicalUrl } from "../capture/read.js";
-import { readNow, readProfile } from "../context/profile.js";
+import { readProfile } from "../context/profile.js";
 import { CARD_KINDS } from "../mcp/contract.js";
 import { search, visibleSql } from "../memory/search.js";
 import { type ItemInput, writeItems } from "../memory/store.js";
@@ -71,22 +71,19 @@ export function parseTriage(answer: string, projects: readonly string[]): Triage
   return { keep: true, card: { kind, what, why, projects: [...new Set(named)], ...(url ? { url } : {}), ...(craft ? { craft } : {}) } };
 }
 
-/** Project names cards may carry: now.md's blocks (but Life) and the names projects.md lines lead with ("- nbrain: …"). */
+/** Project names cards may carry: the names projects.md lines lead with ("- nbrain: …"). */
 export function projectNames(): string[] {
-  const fromNow = readNow().blocks.map(block => block.name);
-  const fromProfile = readProfile().filter(each => each.file === "projects.md").flatMap(each => /^\**([\w.-]+(?: \/ [\w.-]+)*)\**:\s/.exec(each.text)?.[1] ?? []);
-  return [...new Map([...fromNow, ...fromProfile].map(name => [name.toLowerCase(), name])).values()];
+  const named = readProfile().filter(each => each.file === "projects.md").flatMap(each => /^\**([\w.-]+(?: \/ [\w.-]+)*)\**:\s/.exec(each.text)?.[1] ?? []);
+  return [...new Map(named.map(name => [name.toLowerCase(), name])).values()];
 }
 
-/** The system message: the rules, then who the owner is and what is in flight, which every item's call shares (cached). */
+/** The system message: the rules, then who the owner is, which every item's call shares (cached). */
 function systemPrompt(projects: readonly string[]): string {
   const files = new Map<string, string[]>();
   for (const each of readProfile()) files.set(each.file, [...files.get(each.file) ?? [], `- ${each.text}`]);
-  const now = readNow();
   return [
     PROMPT, ENRICH_PROMPT,
     `# ${O}'s profile`, ...[...files].map(([file, lines]) => `## ${file}\n${lines.join("\n")}`),
-    `# In flight now${now.day ? ` (${now.day})` : ""}`, ...now.blocks.map(block => `## ${block.name}\n${block.lines.join("\n")}`),
     `# Project list\n${projects.join(", ") || "(none)"}`,
   ].join("\n\n");
 }

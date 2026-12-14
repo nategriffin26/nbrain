@@ -5,7 +5,7 @@ import { homedir } from "node:os";
 
 export const BRAIN_HOME = process.env.BRAIN_HOME ?? `${homedir()}/.brain`;
 export const LOGS = process.env.BRAIN_LOGS ?? `${BRAIN_HOME}/logs`;
-/** The curated layer: the profile files, now.md, skills/ and styles/ (a git repo). */
+/** The curated layer: the work profile files, skills/ and styles/ (a git repo). */
 export const CONTEXT = process.env.BRAIN_CONTEXT ?? `${BRAIN_HOME}/context`;
 /** The owner's wall-clock zone: days, "this morning" and every rendered time are in it. */
 export const ZONE = process.env.TZ ?? Intl.DateTimeFormat().resolvedOptions().timeZone;

@@ -9,7 +9,7 @@ The [quickstart](../README.md#quickstart) gets a brain running in two shells. Th
 | Path | Holds |
 |---|---|
 | `env` | Every setting, from [`env.example`](../env.example); `bin/nbrain` and every `bin/run-*.sh` load it |
-| `context/` | The context repo, in git: the work profile files and `now.md` library triage reads, skills and styles |
+| `context/` | The context repo, in git: the work profile files library triage reads, skills and styles |
 | `captures/` | Snapshots of saved pages and PDFs; screenshots and recordings of library references |
 | `memory-mcp/` | `tokens.json` (hashes only) and the `DISABLED` kill switch |
 | `logs/` | Each job's log, `memory-mcp.log` and `memory-mcp-writes.log` |
@@ -40,7 +40,7 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/dev.brain.ingest.plist
 
 ## Models
 
-Embeddings come from Ollama on this machine (`ollama pull qwen3-embedding:0.6b`, at `OLLAMA_URL`). The search judge, `@cf/cloudflare/clef`, runs on [Workers AI](https://developers.cloudflare.com/workers-ai/): set `CLOUDFLARE_ACCOUNT_ID` and an API token with Workers AI access, as `CLOUDFLARE_API_TOKEN` in the env file or, with `KEYCHAIN_PREFIX` set, in the login Keychain item `<prefix>-cf-ai`. Without Ollama nothing new is indexed, and a search or brief whose embedding fails or takes over 6 s goes on without it (search without its meaning channel, a brief with the profile in its own order). Without the judge, search keeps the fused order and calls a hit strong only when it holds every word that matters. Each logs it, and `nbrain doctor` and the Sunday checkup say which model is down.
+Embeddings come from Ollama on this machine (`ollama pull qwen3-embedding:0.6b`, at `OLLAMA_URL`). The search judge, `@cf/cloudflare/clef`, runs on [Workers AI](https://developers.cloudflare.com/workers-ai/): set `CLOUDFLARE_ACCOUNT_ID` and an API token with Workers AI access, as `CLOUDFLARE_API_TOKEN` in the env file or, with `KEYCHAIN_PREFIX` set, in the login Keychain item `<prefix>-cf-ai`. Without Ollama nothing new is indexed, and a search whose embedding fails or takes over 6 s goes on without its meaning channel. Without the judge, search keeps the fused order and calls a hit strong only when it holds every word that matters. Each logs it, and `nbrain doctor` and the Sunday checkup say which model is down.
 
 ## Connectors
 
