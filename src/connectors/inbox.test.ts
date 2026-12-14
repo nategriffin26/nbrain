@@ -8,6 +8,7 @@ import { executorProgram } from "./executor.js";
 import { htmlText } from "./common.js";
 import { pollGmail, repairMail } from "./gmail.js";
 import { pollMessages } from "./messages.js";
+import { pollCalendar } from "./calendar.js";
 
 vi.mock("./executor.js", () => ({ executorProgram: vi.fn() }));
 afterEach(() => { restoreFetch(); vi.restoreAllMocks(); });
@@ -101,6 +102,28 @@ integration("a rescan after a three-day outage starts at the cursor, not two day
     await pollMessages(pool);
     await indexEvents(pool);
     expect((await read(pool, "imessage:14")).text).toBe("New address");
+  } finally { await pool.end(); }
+});
+
+integration("an all-day event runs through its last day, and its notes show once", async () => {
+  const { pool } = await freshDatabase("allday");
+  try {
+    // Apple Calendar names an all-day event's last day, ending at 23:59:59 local.
+    inbox(() => ({ event_count: 2, events: [
+      { id: "trip", title: "Lake trip", calendar: "Family", notes: "Bring the cooler", is_all_day: true,
+        start_date: "2026-12-11T06:00:00Z", start_date_local: "2026-12-11T00:00:00", end_date: "2026-12-13T05:59:59Z", end_date_local: "2026-12-12T23:59:59" },
+      { id: "holiday", title: "Office closed", calendar: "Family", is_all_day: true,
+        start_date: "2026-12-25T06:00:00Z", start_date_local: "2026-12-25T00:00:00", end_date: "2026-12-26T05:59:59Z", end_date_local: "2026-12-25T23:59:59" },
+    ] }));
+    await pollCalendar(pool);
+    await indexEvents(pool);
+    const { rows } = await pool.query("SELECT at, meta->>'end' AS end, body FROM memory.items WHERE source = 'calendar' ORDER BY at");
+    expect(rows.map(row => [row.at.toISOString(), row.end])).toEqual([
+      ["2026-12-11T06:00:00.000Z", "2026-12-13T06:00:00.000Z"],
+      ["2026-12-25T06:00:00.000Z", "2026-12-26T06:00:00.000Z"],
+    ]);
+    expect(rows[0].body).toContain("2026-12-11 to 2026-12-12, all day");
+    expect(rows[0].body.split("Bring the cooler")).toHaveLength(2);
   } finally { await pool.end(); }
 });
 
