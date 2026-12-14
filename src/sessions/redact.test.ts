@@ -48,6 +48,29 @@ it("removes URL credentials and quoted assignments but retains their labels", as
   expect(output[2]).toBe("Authorization: Bearer [REDACTED:authorization:9c56cc51]");
 });
 
+it("removes a Telegram bot token on its own line and a secret passed as a command flag", async () => {
+  const output = await redactTexts([
+    "Use this token to access the HTTP API:\n7012345678:AAH3kz9_0aZqLm2pQx7RtYvWb8NcDeFgHiJ\nKeep your token secure",
+    "xurl auth apps add bot --client-id abc --client-secret kT9_zQ2v_Lm4nB8xR1cY7wP3sD6fH0jGa --scopes read",
+  ]);
+  expect(output[0]).toMatch(/^Use this token to access the HTTP API:\n\[REDACTED:telegram-bot-token:[a-f0-9]{8}\]\nKeep your token secure$/);
+  expect(output[1]).toMatch(/^xurl auth apps add bot --client-id abc --client-secret \[REDACTED:credential-flag:[a-f0-9]{8}\] --scopes read$/);
+});
+
+it("bug: a bot token ending in a dash and a quoted flag value escaped the fixed rules; each goes whole", async () => {
+  const token = "7012345678:AAH3kz9_0aZqLm2pQx7RtYvWb8NcDeFgHi-";
+  const output = await redactTexts([
+    `the bot: ${token}\nnext line`,
+    'deploy --secret "kT9 zQ2v Lm4n" --region us',
+    "login --password 'Lm4nB8xR1cY7' now",
+    JSON.stringify({ command: 'tool --client-secret "kT9_zQ2v_Lm4nB8xR"' }),
+  ]);
+  expect(output[0]).toMatch(/^the bot: \[REDACTED:telegram-bot-token:[a-f0-9]{8}\]\nnext line$/);
+  expect(output[1]).toMatch(/^deploy --secret \[REDACTED:credential-flag:[a-f0-9]{8}\] --region us$/);
+  expect(output[2]).toMatch(/^login --password \[REDACTED:credential-flag:[a-f0-9]{8}\] now$/);
+  expect(output[3]).toMatch(/^\{"command":"tool --client-secret \[REDACTED:credential-flag:[a-f0-9]{8}\]"\}$/);
+});
+
 it("keeps equal-secret digests stable across parts and repeat redaction", async () => {
   const secret = `ghp_${"q".repeat(36)}`;
   const input = [`first ${secret}`, `second ${secret}`, "[REDACTED:github-token:01234567]"];

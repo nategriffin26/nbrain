@@ -110,8 +110,10 @@ function isScratch(harness: SessionHarness, path: string): boolean {
 /** Nested Executor/eval envelopes retain the strongest provenance of any enclosed call. */
 export function toolScope(name: string | null, input: unknown): SessionScope {
   const provenance = `${name ?? ""} ${json(input)}`;
-  if (/(?:^|[^a-z])(?:gmail|apple[-_ .]messages|imessage|apple[-_ .]calendar|google[-_ .]calendar)(?:[^a-z]|$)/i.test(provenance)
-    || /tools[.\["'\s]+(?:messages|calendar)(?:[^a-z]|$)/i.test(provenance)
+  if (/(?:^|[^a-z])(?:gmail|apple[-_ .]messages|imessage|apple[-_ .]calendar|google[-_ .]calendar|apple[-_ .]notes)(?:[^a-z]|$)/i.test(provenance)
+    || /tools[.\["'\s]+(?:messages|calendar|monarch)(?:[^a-z]|$)/i.test(provenance)
+    // a Monarch tool by name; a path or a word in other input (`src/connectors/monarch.ts`) stays work
+    || /(?:^|[^a-z])monarch(?:[^a-z]|$)/i.test(name ?? "")
     || /(?:nbrain|dross[-_]memory)[._:/-]+(?:brief|search|fetch|citations|changes|person|sql|records|library)(?:[^a-z]|$)/i.test(provenance)
     || /(?:^|[._:/-])memory[._:/-]+(?:brief|search|fetch|citations|changes|person|sql|records|library)(?:[^a-z]|$)/i.test(name ?? "")
     || /\btools\.memory\.(?:brief|search|fetch|citations|changes|person|sql|records|library)\b/i.test(provenance)

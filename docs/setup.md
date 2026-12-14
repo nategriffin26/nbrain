@@ -46,7 +46,7 @@ Embeddings come from Ollama on this machine (`ollama pull qwen3-embedding:0.6b`,
 
 Name the ones you want in `CONNECTORS` (for example `CONNECTORS=gmail,imessage,calendar,x,omp`) and restart ingest.
 
-- **Mail, texts, calendar.** Run an [Executor](https://executor.sh) with the `gmail`, `apple-messages` and `apple-calendar` apps connected. Ingest calls its MCP server at `EXECUTOR_MCP_URL` with the CLI key from `~/.executor/v2/cli/keys.json`.
+- **Mail, texts, calendar, notes, transactions.** Run an [Executor](https://executor.sh) with the `gmail`, `apple-messages`, `apple-calendar`, `apple-notes` and `monarch` apps connected. Ingest calls its MCP server at `EXECUTOR_MCP_URL` with the CLI key from `~/.executor/v2/cli/keys.json`. `notes` redacts credentials with [Betterleaks v1.10.0](https://github.com/betterleaks/betterleaks/releases/tag/v1.10.0), as `sessions` does. The first `notes` read takes every note, about 0.4 s each; the first `monarch` read takes the whole history.
 - **X bookmarks.** Install [xurl](https://github.com/xdevplatform/xurl) and sign it in to your account. Each post read costs money on X's API, so only new bookmarks are read, twice a day.
 - **Coding sessions.** `omp` keeps owner turns for the existing brief and curator. `sessions` additionally archives omp, Claude Code, Codex, opencode (including legacy storage), subagents, and Dross threads when `public.messages`/`public.threads` exist in the configured database. It polls every five minutes. Set source paths below; an empty path disables that source. Install [Betterleaks v1.10.0](https://github.com/betterleaks/betterleaks/releases/tag/v1.10.0), set `BETTERLEAKS_BIN` if it is not on PATH, add `sessions` to `CONNECTORS`, then run `nbrain session-ingest` for the first pass. Scanner failure stops projection; raw archives remain intact. No session embeddings or hosted transcript judge are used.
 - **Readers.** `yt-dlp` reads YouTube. For pages that render in JavaScript and for the pages X posts link to, set `PAGE_READER` to a command that answers `read <urls> --json --lane <name> --max-wait <s> --max-chars 0`; without it, thin pages are kept as read and linked pages are skipped.
@@ -90,7 +90,7 @@ All in `$BRAIN_HOME/env`; [`env.example`](../env.example) has each one with a co
 | `LLM_URLS` | `http://127.0.0.1:4000` | OpenAI-compatible endpoints, tried in order |
 | `LLM_API_KEY`, `LLM_API_KEY_FILE` | | The key, or a file holding it |
 | `MODEL_READING`, `MODEL_CARDS`, `MODEL_EXTRACTION`, `MODEL_CURATOR` | `src/models.ts` | Per-role model, `model` or `model@thinking`: reading (image descriptions), cards (library cards, enrichment), extraction (records), curator (the curator and now) |
-| `CONNECTORS` | none | `gmail`, `imessage`, `calendar`, `x`, `omp`, `sessions` |
+| `CONNECTORS` | none | `gmail`, `imessage`, `calendar`, `notes`, `monarch`, `x`, `omp`, `sessions` |
 | `EXECUTOR_MCP_URL` | `http://127.0.0.1:4312/mcp` | Executor's MCP server |
 | `OMP_SESSIONS` | `~/.omp/agent/sessions` | omp session files |
 | `CLAUDE_SESSIONS`, `CODEX_SESSIONS` | `~/.claude/projects`, `~/.codex/sessions` | Transcript source roots |
@@ -130,7 +130,7 @@ Put `bin/` on your `PATH` to type `nbrain`. `nbrain help` lists them:
 | `now [--dry-run]` | Writes `now.md` now, or only prints it |
 | `weekly [--send]` | Prints this week's Sunday message, or sends it |
 | `omp` | Reads new omp sessions now |
-| `session-ingest` | Archives and indexes new or changed sessions. Run once on upgrade to correct older worker launches. The event indexer refreshes those turns without changing their dates or the archive. |
+| `session-ingest [--rebuild]` | Archives and indexes new or changed sessions. Run once on upgrade to correct older worker launches. The event indexer refreshes those turns without changing their dates or the archive. `--rebuild` also projects again, from their archives, the stored sessions with a work part naming Apple Notes or Monarch or text holding a bot token or a secret command flag, so they take the current scope and redaction rules; run it once on upgrade. |
 | `repair-times [--apply]` | Dates stored X bookmarks by their post and ends stored all-day events when the day after their last starts. See Repairs. |
 | `repair-mail [--since <date>] [--until <date>] [--ids <file>] [--apply]` | Reads stored mail again by id and lists each item whose text the reader now gets more from. See Repairs. |
 | `repair-mail --restore <backup> [--apply]` | Shows what changed since a `repair-mail --apply` saved its backup, and puts the saved rows back |

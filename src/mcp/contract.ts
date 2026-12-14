@@ -15,10 +15,10 @@ const OS = `${O}'s`;
 
 export const CARD_KINDS = ["tool", "technique", "reference", "idea", "read", "person"] as const;
 export const CARD_STATUSES = ["new", "tried", "adopted", "dropped"] as const;
-export const ITEM_SOURCES = [...WORK_SOURCES, "gmail", "imessage", "calendar", "record", "chat", "note", "home", "dream"];
+export const ITEM_SOURCES = [...WORK_SOURCES, "gmail", "imessage", "calendar", "notes", "monarch", "record", "chat", "note", "home", "dream"];
 /** Models pass one source as a bare string as often as a list; both mean the same filter. */
 const SOURCES = z.preprocess(value => typeof value === "string" ? [value] : value, z.array(z.string()))
-  .describe(`Source names: ${ITEM_SOURCES.join(", ")}, pages-<agent>. Use saved for imported notes and note for agent notes.`);
+  .describe(`Source names: ${ITEM_SOURCES.join(", ")}, pages-<agent>. Use notes for Apple Notes, monarch for bank and card transactions, saved for imported notes and note for agent notes.`);
 const PERSON = z.string().optional().describe(`A contact name or ID. Use ${O} for messages ${OWNER.they} sent.`);
 
 export const MCP_TOOLS = {
@@ -32,7 +32,7 @@ export const MCP_TOOLS = {
   },
   search: {
     description:
-      `Search ${OS} record: texts, mail, records, calendar, bookmarks, saves, research, chats, coding turns, notes and skills. Pass a result's chunk to fetch to open its quote before citing it. Weak results share words or meaning but may not answer. nothing_strong means no strong answer was found. Open coding hits even when weak: a short turn cannot establish whether the full session answers. Use session_search for transcripts, sessions for a complete time window. folded lists related items oldest first. exact: true matches literally, case-insensitive, newest first, in text, title, sender and recipients. Filters: person, source, from/to (YYYY-MM-DD or ISO; a bill's due date or an appointment's time counts as its date). With filters, outside_filters lists up to five hits they left out and which filter excluded each; check it before concluding nothing matched.`,
+      `Search ${OS} record: texts, mail, records, calendar, Apple Notes, bank and card transactions, bookmarks, saves, research, chats, coding turns, notes and skills. Pass a result's chunk to fetch to open its quote before citing it. Weak results share words or meaning but may not answer. nothing_strong means no strong answer was found. Open coding hits even when weak: a short turn cannot establish whether the full session answers. Use session_search for transcripts, sessions for a complete time window. folded lists related items oldest first. exact: true matches literally, case-insensitive, newest first, in text, title, sender and recipients. Filters: person, source, from/to (YYYY-MM-DD or ISO; a bill's due date or an appointment's time counts as its date). With filters, outside_filters lists up to five hits they left out and which filter excluded each; check it before concluding nothing matched.`,
     input: z.object({
       query: z.string(),
       person: PERSON,
@@ -87,7 +87,7 @@ export const MCP_TOOLS = {
     description:
       `Answer who / how many / how much / latest by SQL over ${OS} memory (Postgres, read-only, schema memory, times in ${ZONE}, 100 rows). Use it to count, sum, list or pick the latest; use search to find what was said. ` +
       `records: bills, payments, receipts, orders and appointments read out of ${OWNER.their} mail, texts and calendar (id, item_id, type bill|payment|order|appointment|commitment|request|plan|family_date, org, title, amount, currency, due_at, paid_at (a payment's day, an order's day), start_at, end_at, status, ref, at, superseded_by); filter \`superseded_by is null\`: a set one was replaced by a later record or retracted by a correction. ` +
-      "items: every text, mail, post, calendar event, chat turn, coding session turn, saved page, note and skill (id, source imessage|gmail|x|calendar|record|chat|omp|saved|skill|note|wiki, kind, thread, title, at, sender, sender_name, from_me, url, body); never select body of many rows. " +
+      "items: every text, mail, post, calendar event, Apple Note, bank or card transaction, chat turn, coding session turn, saved page, note and skill (id, source imessage|gmail|x|calendar|notes|monarch|record|chat|omp|saved|skill|note|wiki, kind, thread, title, at, sender, sender_name, from_me, url, body, meta); never select body of many rows. A monarch item's meta holds its transaction: date, amount (outflows negative), pending, merchant, category, account. " +
       "item_people(item_id, person_id, role sender|recipient|mentioned|subject); people(id, kind person|org|self, name, aliases jsonb, handles jsonb of emails and phones, relationship). " +
       `cards: the library (id, item_id, kind ${CARD_KINDS.join("|")}, what, why, craft, projects text[], url, status ${CARD_STATUSES.join("|")}, status_note, at). ` +
       "sessions: full transcript catalog (id, root_id, harness, parent_id, project, cwd, started, ended, prompt_count, part_count, scope). session_parts: redacted message parts (session_id, entry, ordinal, at, role, kind, tool, scope, text); join session_id to sessions.id. Private sessions are excluded. " +

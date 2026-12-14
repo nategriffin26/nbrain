@@ -11,7 +11,7 @@ create schema if not exists brain;
 create schema if not exists memory;
 
 -- One row per thing read: a mail, a text, a calendar event, a bookmark, a chat turn, a work turn, a capture.
--- kind: mail.received | mail.sent | text.received | text.sent | calendar.changed | x.bookmark | chat.turn | work.turn | capture
+-- kind: mail.received | mail.sent | text.received | text.sent | calendar.changed | x.bookmark | bank.transaction | apple.note | chat.turn | work.turn | capture
 -- Deduped on (source, external_id); a connector that reads a changed copy rewrites title/body/url/data in place.
 -- triage/route/routed_at: kept for stores that came from an engine that routed events; the brain never reads them.
 create table if not exists brain.events (
@@ -62,8 +62,8 @@ create table if not exists brain.model_roles (
 -- One row per raw thing: a text, a mail, a record, a calendar event, a bookmark, a chat turn, a note, a capture, a skill.
 -- id: `<source>:<external_id>` of the brain.events row it came from (or an id from an older store the brain was loaded
 -- from). One item per (source, ext_id): a later copy rewrites it in place.
--- source: imessage | gmail | x | calendar | chat | omp | saved | research | skill | record | note | wiki | pages-<agent> (an agent's own pages) (and home | dream from an older store)
--- kind: message | post | event | record | fact | note | page | doc
+-- source: imessage | gmail | x | calendar | notes (Apple Notes) | monarch (bank and card transactions) | chat | omp | saved | research | skill | record | note | wiki | pages-<agent> (an agent's own pages) (and home | dream from an older store)
+-- kind: message | post | event | transaction | record | fact | note | page | doc
 -- origin: event (from brain.events) | note (memory-mcp's remember) | skill (the skills index) | page (the pages index) | context (loaded from an older store; an event's copy wins over it)
 create table if not exists memory.items (
 	id text primary key,

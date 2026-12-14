@@ -11,7 +11,7 @@ import { redactValue } from "../sessions/redact.js";
 /** A brain.events row as the indexer reads it. */
 interface EventRow { id: number; kind: NewEvent["kind"]; external_id: string | null; at: string; title: string | null; body: string | null; url: string | null; data: Record<string, unknown>; rev: string }
 
-const KINDS = ["mail.received", "mail.sent", "text.received", "text.sent", "calendar.changed", "x.bookmark", "chat.turn", "work.turn", "capture"];
+const KINDS = ["mail.received", "mail.sent", "text.received", "text.sent", "calendar.changed", "x.bookmark", "bank.transaction", "apple.note", "chat.turn", "work.turn", "capture"];
 const BATCH = 32;
 const CURSOR = "memory.events";
 const OVERLAP = 100;
@@ -48,6 +48,11 @@ export function itemOfEvent(event: Pick<NewEvent, "kind" | "at" | "title" | "bod
     }
     case "x.bookmark":
       return { ...base, id: `x:${event.external_id}`, source: "x", kind: "post", sender: text(data.author) && `@${data.author}` };
+    case "bank.transaction":
+      return { ...base, id: `monarch:${event.external_id}`, source: "monarch", kind: "transaction" };
+    case "apple.note":
+      // the owner's own writing, unless shared: then others may have written any line of it
+      return { ...base, id: `notes:${event.external_id}`, source: "notes", kind: "note", from_me: data.shared !== true };
     case "chat.turn":
       if (botSkipped(text(data.bot))) return undefined;
       return { ...base, id: `chat:${event.external_id}`, source: "chat", kind: "message", thread: text(data.threadId), thread_title: text(data.bot), sender: text(data.bot) };

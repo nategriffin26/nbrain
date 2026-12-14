@@ -158,3 +158,25 @@ it.runIf(!!process.env.TEST_DATABASE_URL)("pins only the primary source, checks 
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+it.runIf(!!process.env.TEST_DATABASE_URL)("bug: a line citing an Apple Note or a bank transaction was not read as a receipt; a pinned one stays, and one whose source left goes", async () => {
+  const { pool } = await freshDatabase("source_receipts");
+  const root = mkdtempSync(join(tmpdir(), "nbrain-receipts-"));
+  const roots = [{ owner: "keeper", root }];
+  fakeModels(({ body }) => embedding(body.text!));
+  try {
+    await pool.query(`INSERT INTO memory.items(id,source,kind,ext_id,at,body,hash,origin) VALUES
+      ('notes:n1','notes','note','n1',now(),'packing list','first','event'),
+      ('monarch:t1','monarch','transaction','t1',now(),'Charge of $23.40','second','event')`);
+    write(root, "MEMORY.md", ["- pinned packing note [source: notes:n1; revision: first]", "- subscription charge [source: monarch:t1]"].join("\n"));
+    await indexPages(pool, roots);
+    expect((await read(pool, "pages-keeper:MEMORY.md")).text).toBe("- pinned packing note [source: notes:n1; revision: first]\n- subscription charge [source: monarch:t1]");
+    await pool.query("DELETE FROM memory.items WHERE id = 'monarch:t1'");
+    await indexPages(pool, roots);
+    expect((await read(pool, "pages-keeper:MEMORY.md")).text).toBe("- pinned packing note [source: notes:n1; revision: first]");
+  } finally {
+    restoreFetch();
+    await pool.end();
+    rmSync(root, { recursive: true, force: true });
+  }
+});

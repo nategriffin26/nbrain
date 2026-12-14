@@ -90,7 +90,7 @@ async function scoped(agent: Agent, asked: unknown): Promise<{ reach?: Reach; so
     const part = rows.map(row => row.source);
     const refused = outside.filter(name => !part.includes(name));
     const unknown = refused.filter(name => !ITEM_SOURCES.includes(name) && !(reach && name.startsWith("pages-")));
-    if (unknown.length) throw new CallerError(`Unknown source: ${unknown.join(", ")}. Use ${[...allowed, ...part].join(", ")}. Imported notes: saved. Bookmarks: x. Coding turns: omp. For transcripts use session_search.${reach ? "" : " Mail: gmail. Texts: imessage. Agent notes: note."}`);
+    if (unknown.length) throw new CallerError(`Unknown source: ${unknown.join(", ")}. Use ${[...allowed, ...part].join(", ")}. Imported notes: saved. Bookmarks: x. Coding turns: omp. For transcripts use session_search.${reach ? "" : " Mail: gmail. Texts: imessage. Apple Notes: notes. Bank and card transactions: monarch. Agent notes: note."}`);
     if (refused.length) throw new ScopeError(`Not in ${agent.name}'s scope: source ${refused.join(", ")}. This token (scopes: ${agent.scopes.join(", ")}) may search only ${allowed.join(", ")}${part.length ? ` and its own agent's ${part.join(", ")}` : ""}; the rest of the record needs life scope.`);
   }
   return { reach, ...(source ? { source } : {}) };

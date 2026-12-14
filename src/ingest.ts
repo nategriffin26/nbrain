@@ -1,5 +1,5 @@
-// The brain's one ingest process. Connectors read their sources into brain.events (Gmail, iMessage and Calendar through
-// Executor, X bookmarks through xurl; only those named in CONNECTORS run); memory_events indexes events into
+// The brain's one ingest process. Connectors read their sources into brain.events (Gmail, iMessage, Calendar, Apple Notes
+// and Monarch transactions through Executor, X bookmarks through xurl; only those named in CONNECTORS run); memory_events indexes events into
 // memory.items/chunks; records and library cards follow, and while the profile layer is on (BRAIN_PROFILE) the curator,
 // now.md and the Sunday message. Each loop runs on its
 // own schedule and never overlaps itself; a failed run is logged and tried again at the next tick (connectors also record
@@ -9,6 +9,8 @@ import pg from "pg";
 import { pollCalendar } from "./connectors/calendar.js";
 import { pollGmail } from "./connectors/gmail.js";
 import { pollMessages } from "./connectors/messages.js";
+import { pollMonarch } from "./connectors/monarch.js";
+import { pollNotes } from "./connectors/notes.js";
 import { pollOmp } from "./connectors/omp.js";
 import { pollX } from "./connectors/x.js";
 import { ingestLock } from "./events/store.js";
@@ -49,6 +51,10 @@ const LOOPS: Loop[] = [
   { name: "gmail", every: MINUTE, run: () => pollGmail(pool) },
   { name: "imessage", every: MINUTE, run: () => pollMessages(pool) },
   { name: "calendar", every: 5 * MINUTE, run: () => pollCalendar(pool) },
+  // a full list costs about 1.5 s for 550 notes; only notes whose modification time moved are read
+  { name: "notes", every: 5 * MINUTE, run: () => pollNotes(pool) },
+  // banks post a few times a day; each poll rereads the trailing month, one Executor call per 100 transactions
+  { name: "monarch", every: 60 * MINUTE, run: () => pollMonarch(pool) },
   { name: "x", every: MINUTE, run: async () => { if (xDue()) await pollX(pool); } },
   { name: "omp", every: 5 * MINUTE, run: () => pollOmp(pool) },
   { name: "sessions", every: 5 * MINUTE, run: () => ingestSessions(pool, { ...SESSION_ARCHIVE, drossPool: pool }) },

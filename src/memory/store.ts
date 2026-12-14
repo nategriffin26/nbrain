@@ -123,10 +123,11 @@ function embedInput(context: string, heading: string, at: Date, people: string, 
 
 /** An item's version: its text, date, people and title as the index embeds them. The library's cards and skips and the
  *  records loop's reads are keyed on it. The mark joins only when set, so marking an item rewrites it and every unmarked
- *  item keeps its hash. */
-export const itemHash = (item: Pick<ItemInput, "title" | "at" | "body" | "people" | "handles" | "thread_title" | "agent" | "origin" | "meta">): string =>
+ *  item keeps its hash. A transaction's fields join it, since sql reads them (an account corrected under the same name is
+ *  a new version, whose unchanged chunks keep their vectors). */
+export const itemHash = (item: Pick<ItemInput, "source" | "title" | "at" | "body" | "people" | "handles" | "thread_title" | "agent" | "origin" | "meta">): string =>
   sha256(JSON.stringify([cleanText(item.title), item.at.toISOString(), cleanText(item.body), item.people ?? [], item.handles ?? [], item.thread_title ?? null,
-    ...(item.agent ? [item.agent] : []), ...(item.origin === "page" ? [item.meta?.citations] : [])]));
+    ...(item.agent ? [item.agent] : []), ...(item.origin === "page" ? [item.meta?.citations] : []), ...(item.source === "monarch" ? [item.meta] : [])]));
 
 /**
  * Write `items`: an unchanged one (same hash) is skipped; a changed one gets its people and chunks rewritten, keeping the

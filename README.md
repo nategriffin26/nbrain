@@ -2,7 +2,7 @@
 
 One memory shared by every AI agent you use. nbrain keeps five things on your machine:
 
-- **The record.** Your mail, texts, calendar, X bookmarks, coding sessions, saved pages and research notes, verbatim in Postgres, with a search that says when nothing it found is a good answer.
+- **The record.** Your mail, texts, calendar, notes, bank and card transactions, X bookmarks, coding sessions, saved pages and research notes, verbatim in Postgres, with a search that says when nothing it found is a good answer.
 - **The profile.** Short statements about how you work, what you want and your life, in a git repo. Each line names where it came from, and only your own words or a correction change it.
 - **Now.** What you have in flight this week, per project and for your life, rewritten every morning.
 - **The library.** A card for each bookmark or saved page worth keeping: what it is, why it fits you, which projects it bears on, and whether you tried it. Design references also get a screenshot.
@@ -90,7 +90,7 @@ A token sees only the tools its scopes allow. `search` and `fetch` also answer i
 | A [Cloudflare](https://developers.cloudflare.com/workers-ai/) account with Workers AI | The search judge, `@cf/cloudflare/clef`, which says which hits answer |
 | An OpenAI-compatible chat endpoint | Records, library cards, the curator and now |
 
-Optional: Google Chrome for library captures, [Executor](https://executor.sh) for mail, texts and calendar, [xurl](https://github.com/xdevplatform/xurl) for X bookmarks, [yt-dlp](https://github.com/yt-dlp/yt-dlp) for YouTube, and [restic](https://restic.net) for backups. Coding-session and bot-chat ingestion requires [Betterleaks v1.10.0](https://github.com/betterleaks/betterleaks/releases/tag/v1.10.0) for local redaction.
+Optional: Google Chrome for library captures, [Executor](https://executor.sh) for mail, texts, calendar, Apple Notes and Monarch transactions, [xurl](https://github.com/xdevplatform/xurl) for X bookmarks, [yt-dlp](https://github.com/yt-dlp/yt-dlp) for YouTube, and [restic](https://restic.net) for backups. Coding-session, bot-chat and Apple Notes ingestion requires [Betterleaks v1.10.0](https://github.com/betterleaks/betterleaks/releases/tag/v1.10.0) for local redaction.
 
 ## Quickstart
 
