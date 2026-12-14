@@ -28,9 +28,13 @@ const RULES: readonly [string, RegExp, number?][] = [
   ["google-api-key", credentialPattern(/\bAIza[A-Za-z0-9_-]{35}/g)],
   ["tailscale-key", credentialPattern(/\btskey-[A-Za-z0-9_-]{20,}/g)],
   ["stripe-key", credentialPattern(/\b(?:sk|rk)_(?:test|live|prod)_[A-Za-z0-9]{10,99}\b/g)],
+  // BotFather hands a token over on its own line, under no label the scanner keys on
+  ["telegram-bot-token", credentialPattern(/\b\d{8,10}:AA[A-Za-z0-9_-]{33}\b/g)],
   ["credential-url", credentialPattern(/\b[a-z][a-z0-9+.-]*:\/\/([^\s/@]+:[^\s/@]+)@/gi), 1],
   ["authorization", credentialPattern(/\b(?:Bearer|Basic)[ \t]+([A-Za-z0-9+/_=.-]{8,})/gi), 1],
   ["credential-assignment", credentialPattern(/\b(?:[A-Za-z][A-Za-z0-9]*[_-])*(?:api[_-]?key|access[_-]?token|auth[_-]?token|client[_-]?secret|secret[_-]?access[_-]?key|password|passwd|token|secret)["']?\s*[:=]\s*["']?([^\s"'`,;<>\[\]{}]{8,})/gi), 1],
+  // a secret passed to a command as a flag: `--client-secret <value>`
+  ["credential-flag", /--(?:client-secret|api-key|access-token|auth-token|token|secret|password)(?:=|[ \t]+)([^\s"'`]{8,})/gi, 1],
 ];
 
 interface Span { start: number; end: number; type: string; secret: string }
