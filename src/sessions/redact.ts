@@ -29,12 +29,13 @@ const RULES: readonly [string, RegExp, number?][] = [
   ["tailscale-key", credentialPattern(/\btskey-[A-Za-z0-9_-]{20,}/g)],
   ["stripe-key", credentialPattern(/\b(?:sk|rk)_(?:test|live|prod)_[A-Za-z0-9]{10,99}\b/g)],
   // BotFather hands a token over on its own line, under no label the scanner keys on
-  ["telegram-bot-token", credentialPattern(/\b\d{8,10}:AA[A-Za-z0-9_-]{33}\b/g)],
+  ["telegram-bot-token", credentialPattern(/\b\d{8,10}:AA[A-Za-z0-9_-]{33}(?![A-Za-z0-9_-])/g)],
   ["credential-url", credentialPattern(/\b[a-z][a-z0-9+.-]*:\/\/([^\s/@]+:[^\s/@]+)@/gi), 1],
   ["authorization", credentialPattern(/\b(?:Bearer|Basic)[ \t]+([A-Za-z0-9+/_=.-]{8,})/gi), 1],
   ["credential-assignment", credentialPattern(/\b(?:[A-Za-z][A-Za-z0-9]*[_-])*(?:api[_-]?key|access[_-]?token|auth[_-]?token|client[_-]?secret|secret[_-]?access[_-]?key|password|passwd|token|secret)["']?\s*[:=]\s*["']?([^\s"'`,;<>\[\]{}]{8,})/gi), 1],
-  // a secret passed to a command as a flag: `--client-secret <value>`
-  ["credential-flag", /--(?:client-secret|api-key|access-token|auth-token|token|secret|password)(?:=|[ \t]+)([^\s"'`]{8,})/gi, 1],
+  // a secret passed to a command as a flag: `--client-secret <value>`, a quoted value whole (quotes and spaces included,
+  // also with the quotes escaped inside a serialized tool call)
+  ["credential-flag", /--(?:client-secret|api-key|access-token|auth-token|token|secret|password)(?:=|[ \t]+)((\\?["'])(?:(?!\2)[^\n]){8,}?\2|[^\s"'`]{8,})/gi, 1],
 ];
 
 interface Span { start: number; end: number; type: string; secret: string }
@@ -90,10 +91,11 @@ function requireVersion(): Promise<void> {
   return version;
 }
 
-function replacement(span: Span): string {
-  const digest = createHash("sha256").update(span.secret).digest("hex").slice(0, 8);
-  const prefix = span.secret.match(PREFIX)?.[0] ?? "";
-  return `${prefix}[REDACTED:${span.type}:${digest}]`;
+/** What a secret becomes: its rule and a digest, so one secret reads the same wherever it was redacted. */
+export function redactionMarker(type: string, secret: string): string {
+  const digest = createHash("sha256").update(secret).digest("hex").slice(0, 8);
+  const prefix = secret.match(PREFIX)?.[0] ?? "";
+  return `${prefix}[REDACTED:${type}:${digest}]`;
 }
 
 // Decode fixed-rule candidates as well: the scanner filters illustrative values
@@ -149,7 +151,7 @@ function apply(text: string, spans: Span[]): string {
   let end = 0;
   const output: string[] = [];
   for (const span of merged) {
-    output.push(text.slice(end, span.start), replacement(span));
+    output.push(text.slice(end, span.start), redactionMarker(span.type, span.secret));
     end = span.end;
   }
   output.push(text.slice(end));

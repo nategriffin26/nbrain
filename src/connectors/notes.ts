@@ -1,12 +1,13 @@
 // Apple Notes through Executor's apple-notes app, read only. Each poll lists every note (ids and modification times,
 // no bodies) and reads in full only the notes whose time differs from the stored copy, so the first poll reads them all
 // and an edit replaces the note in place. A stored note the list no longer has is looked up once more and removed when
-// Notes holds it nowhere but Recently Deleted. Credentials of a shape the transcript redactor knows (API keys, tokens,
-// `password: …` lines) are redacted as they are in transcripts, so the note stays findable; a note that still holds a
-// password or code after that is marked private before it can be indexed: kept and searchable on request only.
+// Notes holds it nowhere but Recently Deleted. Credentials never reach the record: a value written on its label's line
+// ("Wi-Fi password: …") is redacted whole, and keys and tokens of a shape the transcript redactor knows are redacted as
+// they are in transcripts, so the note stays findable. A note with a value below its label, whose end no rule can tell,
+// is stored without its text, like a locked note: its title and dates stay findable, the text stays in Notes.
 import type { Pool } from "pg";
 import { cursorOk, insertEvent, removeEvents, storedIds, type NewEvent } from "../events/store.js";
-import { redactValue } from "../sessions/redact.js";
+import { redactionMarker, redactValue } from "../sessions/redact.js";
 import { localTime } from "../time.js";
 import { guarded } from "./common.js";
 import { executorProgram } from "./executor.js";
@@ -66,37 +67,48 @@ export async function listNotes(): Promise<Map<string, string>> {
   return notes;
 }
 
-/** One note whole, or null when Notes no longer has it. */
+/** One note whole, or null when Notes no longer has it or it was edited between two pieces of a long note (the next
+ *  poll reads the edited note whole). */
 export async function readNote(id: string): Promise<Note | null> {
   let note = await executorProgram<Note | null>(READ(id, 0));
   while (note?.more) {
     const next = await executorProgram<Note | null>(READ(id, note.text.length));
-    if (!next) return null; // deleted during the read
+    if (next?.id !== note.id || next.modified !== note.modified) return null;
     note = { ...next, text: note.text + next.text };
   }
   return note;
 }
 
-// A secret word with its value on the same line ("Passcode: 1357/2468", "gym pass: abc1234") or a token holding a digit
-// right after it ("phone password 908172", "Door code\n\n2580"). A word alone ("change the router password", "the STEP pin",
-// "the code now prefers ssh:host"), one inside a link or identifier (OAuth's "?code=true") or a value already redacted
-// is not a secret.
-const WORD = String.raw`(?<![=&?/._])\b(?:pass(?:word|code|phrase)?|passwd|pwd|pw|pin|code|combo|combination|log-?in|sign-?in|username|user name|(?:api|secret|private|access) key|client[ _-]secret|token|recovery (?:key|code)s?|backup codes?)\b`;
-const CODE = new RegExp(String.raw`${WORD}(?:(?:[ \t]+[\w'’-]+){0,2}?[ \t]*[:=][ \t]*(?!\$|\S*\[REDACTED)\S{4,}|\s+(?!\S*\[REDACTED)(?=\S*\d)[^\s$]{4,})`, "i");
+// A secret word: the label a password, code or key is written under ("Wi-Fi password", "gym pass", "Door code"), not
+// one inside a link or identifier (OAuth's "?code=true"), with up to two words after it ("PIN code").
+const LABEL = String.raw`(?<![=&?/._])\b(?:pass(?:word|code|phrase)?|passwd|pwd|pw|pin|code|combo|combination|log-?in|sign-?in|username|user name|secret|(?:api|secret|private|access) key|client[ _-]secret|token|recovery (?:key|code)s?|backup codes?)\b(?:[ \t]+[\w'’-]+){0,2}?`;
+/** A value on its label's line, after a separator ("Passcode: 1357 2468", "gym pass = blue heron") or right after the
+ *  label when it holds a digit ("old phone password 908172"), to the end of the line: quotes, spaces and every word of
+ *  a passphrase. A price ("Season Pass: $120") or a bare word ("change the router password") is none. */
+const INLINE = new RegExp(String.raw`(${LABEL}(?:[ \t]*[:=][ \t]*(?=[^\s$].{3})|[ \t]+(?=[^\s$]*\d)(?=[^\s$]{4})))(.+)$`, "gim");
+/** A value below its label: any line after a label ending in a colon ("Garage PIN:\n4821"), or a token holding a digit
+ *  after a label ending its line ("Door code\n\n80642"). How far it runs (a line, a list) cannot be told. */
+const BELOW = new RegExp(String.raw`${LABEL}[ \t]*(?::[ \t]*\n\s*\S|\n\s*(?=[^\s$]*\d)[^\s$]{4})`, "i");
+const WITHHELD = "(It holds a password or code below its label: the text stays in Notes.)";
 
-/** The events notes make, as stored: redacted in one scanner run, and `secret` when a password or code is left (a
- *  redaction marker names its rule, "[REDACTED:telegram-bot-token:…]", which is not a secret word). A note's time is when
- *  it was last edited; when it was made is in its text and data. NULs (Postgres text refuses them; a note pasted from a
- *  terminal had them between its words) become spaces. */
+/** The events notes make, as stored. Each note is read for credentials before anything is substituted: one with a value
+ *  below its label keeps only its title and dates (`withheld`), one with values on their labels' lines has them
+ *  redacted whole, and then the transcript redactor's shapes go in one scanner run. A note's time is when it was last
+ *  edited; when it was made is in its text and data. NULs (Postgres text refuses them; a note pasted from a terminal had
+ *  them between its words) become spaces. */
 export async function noteEvents(notes: readonly Note[]): Promise<NewEvent[]> {
   const day = (iso: string) => localTime(Date.parse(iso)).slice(0, 10);
-  const events = await redactValue(notes.map(note => ({
-    kind: "apple.note" as const, source: SOURCE, external_id: note.id, at: note.modified, title: (note.title || "(untitled note)").replace(/\u0000/g, " "),
-    body: `Apple Note in ${note.folder}, created ${day(note.created)}, last edited ${day(note.modified)}${note.shared ? ", shared" : ""}\n\n${
-      note.locked ? "(Locked: its text stays in Notes.)" : note.text.replace(/[\u0000\u00a0]/g, " ").trim()}${note.attachments.length ? `\n\nAttachments: ${note.attachments.join(", ")}` : ""}`,
-    data: { folder: note.folder, created: note.created, modified: note.modified, locked: note.locked, shared: note.shared, attachments: note.attachments },
-  })));
-  return events.map(event => ({ ...event, data: { ...event.data, secret: CODE.test(`${event.title}\n${event.body}`.replace(/\[REDACTED:[^\]\s]+\]/g, "[REDACTED]")) } }));
+  const inline = (text: string) => text.replace(INLINE, (_, label: string, value: string) => `${label}${redactionMarker("credential-label", value)}`);
+  return redactValue(notes.map(note => {
+    const title = (note.title || "(untitled note)").replace(/\u0000/g, " "), text = note.text.replace(/[\u0000\u00a0]/g, " ").trim();
+    const withheld = !note.locked && BELOW.test(`${title}\n${text}`);
+    return {
+      kind: "apple.note" as const, source: SOURCE, external_id: note.id, at: note.modified, title: inline(title),
+      body: `Apple Note in ${note.folder}, created ${day(note.created)}, last edited ${day(note.modified)}${note.shared ? ", shared" : ""}\n\n${
+        note.locked ? "(Locked: its text stays in Notes.)" : withheld ? WITHHELD : inline(text)}${note.attachments.length ? `\n\nAttachments: ${note.attachments.join(", ")}` : ""}`,
+      data: { folder: note.folder, created: note.created, modified: note.modified, locked: note.locked, shared: note.shared, attachments: note.attachments, withheld },
+    };
+  }));
 }
 
 export async function pollNotes(pool: Pool): Promise<void> {
@@ -108,16 +120,9 @@ export async function pollNotes(pool: Pool): Promise<void> {
       const notes: Note[] = [];
       for (const id of changed.slice(start, start + READ_BATCH)) {
         const note = await readNote(id);
-        if (note) notes.push(note); // else deleted since the list: the next poll removes it
+        if (note) notes.push(note); // else deleted since the list (the next poll removes it) or edited (it reads it again)
       }
-      for (const event of await noteEvents(notes)) {
-        // marked before it is written, so no index of it is ever unmarked; a mark the owner later lifts stays lifted
-        // until the note stops looking secret and starts again
-        if (event.data!.secret && stored.get(event.external_id)?.secret !== true) {
-          await pool.query("INSERT INTO memory.private (target, why, by) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING", [`notes:${event.external_id}`, "looks like it holds a password or code", SOURCE]);
-        }
-        await insertEvent(pool, event, "reroute");
-      }
+      for (const event of await noteEvents(notes)) await insertEvent(pool, event, "reroute");
     }
     const missing = [...stored.keys()].filter(id => !listed.has(id));
     for (let start = 0; start < missing.length; start += GONE_BATCH) {

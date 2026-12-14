@@ -16,7 +16,7 @@ interface FakeNote { id: string; name: string; text: string; created: string; mo
 
 /** A Notes app as Executor's apple-notes answers: newest modified first, `total` and `has_more` on each page, a missing
  *  id refused, Recently Deleted left out of the list. Runs the connector's programs, refusing replies over 64 KB. */
-function notesApp(notes: FakeNote[]) {
+function notesApp(notes: FakeNote[], onRead?: (id: string) => void) {
   const reads: string[] = [];
   fakeModels(({ body }) => embedding(body.text!));
   const call = (_app: string, tool: string, input: { id?: string; limit?: number; offset?: number }) => {
@@ -30,6 +30,7 @@ function notesApp(notes: FakeNote[]) {
     const note = notes.find(each => each.id === input.id);
     if (!note) throw new Error(`{"content":[{"type":"text","text":"No note with id ${input.id} (-2700)"}],"isError":true}`);
     reads.push(note.id);
+    onRead?.(note.id);
     const folder_id = note.folder_id ?? NOTES;
     return { id: note.id, name: note.name, folder: folder_id === BIN ? "Recently Deleted" : "Notes", folder_id, created: note.created, modified: note.modified,
       password_protected: note.password_protected === true, shared: false, attachments: note.attachments ?? [], ...(note.password_protected ? {} : { text: note.text }) };
@@ -94,26 +95,40 @@ integration("a note the list misses while Notes still holds it stays in the reco
   } finally { await pool.end(); }
 });
 
-integration("a note's password value never reaches the record; a note left holding a code is private, and a lifted mark stays lifted", async () => {
+integration("bug: credential variants were searchable; values go whole, a value below its label keeps the note to its title, and nothing is marked private", async () => {
   const { pool } = await freshDatabase("notes_secret");
   try {
-    const notes = [note(1, "Router\nWi-Fi password: correct-horse-battery"), note(2, "Groceries\nmilk, eggs"), note(3, "Door code\n\n80642")];
-    notesApp(notes);
+    notesApp([note(1, "Router\nWi-Fi password: correct horse battery staple"), note(2, "Groceries\nmilk, eggs"), note(3, "Garage\nside door PIN:\n4821"),
+      note(4, 'Deploy\nrun it with --secret "kT9 zQ2v Lm4n" today'), note(5, "Bot\n7012345678:AAH3kz9_0aZqLm2pQx7RtYvWb8NcDeFgHi-\nkeep it safe"),
+      note(6, "Door code\n\n80642")]);
     await pollNotes(pool);
     await indexEvents(pool);
-    for (const privately of [false, true]) expect((await search(pool, { query: "correct-horse-battery", exact: true, private: privately })).results).toEqual([]);
-    expect((await pool.query("SELECT count(*)::int AS n FROM brain.events WHERE body LIKE '%correct-horse%'")).rows[0].n).toBe(0);
-    expect((await search(pool, { query: "Router", exact: true })).results.map(hit => hit.id)).toEqual(["notes:x-coredata://store/ICNote/p1"]);
-    expect((await search(pool, { query: "80642", exact: true })).results).toEqual([]);
-    expect((await search(pool, { query: "80642", exact: true, private: true })).results.map(hit => hit.id)).toEqual(["notes:x-coredata://store/ICNote/p3"]);
+    for (const value of ["battery staple", "staple", "4821", "kT9 zQ2v", "Lm4n", "AAH3kz9", "80642"]) {
+      for (const privately of [false, true]) expect([value, privately, (await search(pool, { query: value, exact: true, private: privately })).results]).toEqual([value, privately, []]);
+      expect([value, (await pool.query("SELECT count(*)::int AS n FROM brain.events WHERE strpos(title || body, $1) > 0", [value])).rows[0].n]).toEqual([value, 0]);
+    }
+    const found = async (query: string) => (await search(pool, { query, exact: true })).results.map(hit => hit.id);
+    expect(await found("Wi-Fi password")).toEqual(["notes:x-coredata://store/ICNote/p1"]);
+    expect(await found("Garage")).toEqual(["notes:x-coredata://store/ICNote/p3"]);
+    expect(await found("side door")).toEqual([]);
+    expect(await found("keep it safe")).toEqual(["notes:x-coredata://store/ICNote/p5"]);
+    expect(await found("milk")).toEqual(["notes:x-coredata://store/ICNote/p2"]);
+    expect((await pool.query("SELECT count(*)::int AS n FROM memory.private")).rows[0].n).toBe(0);
+  } finally { await pool.end(); }
+});
 
-    await pool.query("DELETE FROM memory.private WHERE target = 'notes:x-coredata://store/ICNote/p3'");
-    notes[2] = { ...notes[2]!, text: "Door code\n\n80642\nside gate too", modified: "2026-06-01T12:00:00.000Z" };
-    notes[1] = { ...notes[1]!, text: "Groceries\nmilk, eggs\nGarage door PIN code 2580", modified: "2026-06-01T12:05:00.000Z" };
+integration("bug: a long note edited between two pieces was kept with the old start under the new time; it is read whole at the next poll", async () => {
+  const { pool } = await freshDatabase("notes_torn");
+  try {
+    const text = (word: string) => `Journal\n${Array.from({ length: 2000 }, (_, i) => `Day ${i}: ${word}`).join("\n")}`;
+    const notes = [note(1, text("before"))];
+    let pieces = 0;
+    notesApp(notes, () => { if (++pieces === 1) notes[0] = { ...notes[0]!, text: text("after"), modified: "2026-06-01T12:00:00.000Z" }; });
     await pollNotes(pool);
-    await indexEvents(pool);
-    expect((await search(pool, { query: "side gate", exact: true })).results.map(hit => hit.id)).toEqual(["notes:x-coredata://store/ICNote/p3"]);
-    expect((await search(pool, { query: "milk", exact: true })).results).toEqual([]);
+    expect((await pool.query("SELECT count(*)::int AS n FROM brain.events")).rows[0].n).toBe(0);
+    await pollNotes(pool);
+    const { rows } = await pool.query("SELECT at, body FROM brain.events");
+    expect(rows.map(row => [row.at.toISOString(), row.body.includes("before"), row.body.endsWith("Day 1999: after")])).toEqual([["2026-06-01T12:00:00.000Z", false, true]]);
   } finally { await pool.end(); }
 });
 
@@ -130,7 +145,7 @@ integration("a long note arrives whole across Executor's 64 KB replies, and one 
   } finally { await pool.end(); }
 });
 
-it("keeps a note findable with its keys and tokens redacted, hides one left holding a password or code, and leaves prose alone", async () => {
+it("redacts keys, tokens and values on their labels' lines whole, keeps a note with a value below its label to its title, and leaves prose alone", async () => {
   const stored = async (title: string, text: string) => (await noteEvents([{ id: "x-coredata://store/ICNote/p1", title, folder: "Notes", created: "2024-03-01T15:00:00.000Z",
     modified: "2025-01-01T00:00:00.000Z", locked: false, shared: false, attachments: [], text, more: false }]))[0]!;
   // shapes seen in real notes, with made-up values
@@ -138,20 +153,24 @@ it("keeps a note findable with its keys and tokens redacted, hides one left hold
     ["Use this token to access the HTTP API:\n7012345678:AAH3kz9_0aZqLm2pQx7RtYvWb8NcDeFgHiJ\nKeep your token secure", "AAH3kz9_0aZqLm2pQx7RtYvWb8NcDeFgHiJ"],
     ["xurl auth apps add x --client-secret kT9_zQ2v_Lm4nB8xR1cY7wP3sD6fH0jGa", "kT9_zQ2v_Lm4nB8xR1cY7wP3sD6fH0jGa"],
     ["call it with sk-proj-Ab3dEf6hIj9kLm2nOp5qRs8tUv1wXy4zAb3dEf6hIj9k for now", "Ab3dEf6hIj9kLm2nOp5qRs8tUv1wXy4z"],
-    ["Tablet password: maple-7731", "maple-7731"],
+    ["Tablet password: maple-7731", "maple-7731"], ["Badge ID: 17\nPasscode: 1357/2468", "1357/2468"], ["Groceries\nold phone password 908172", "908172"],
+    ["chem quiz, password: blue heron", "heron"], ['gym pass = "blue heron 7"', "heron"], ["Garage door PIN code 2580", "2580"],
   ]) {
     const event = await stored("Setup", text!);
-    expect([value, event.body!.includes(value!), event.data!.secret]).toEqual([value, false, false]);
+    expect([value, event.body!.includes(value!), event.data!.withheld]).toEqual([value, false, false]);
   }
   for (const [title, text] of [
-    ["Door code", "Door code\n\n80642"], ["Locker combo", "Locker combo\n\n12-34-56"], ["Work", "Badge ID: 17\nPasscode: 1357/2468"],
-    ["List", "Groceries\nold phone password 908172"], ["Homework", "chem quiz, password: blue heron"], ["Sign-in", "Library sign-in\nhttps://example.org/enter#Q7xWv2Lk9pRt3m"],
-  ]) expect([title, (await stored(title!, text!)).data!.secret]).toEqual([title, true]);
+    ["Door code", "Door code\n\n80642"], ["Locker combo", "Locker combo\n\n12-34-56"], ["Sign-in", "Library sign-in\nhttps://example.org/enter#Q7xWv2Lk9pRt3m"],
+    ["Garage", "Garage\nside door PIN:\n4821"], ["Wi-Fi", "Wi-Fi password:\ncorrect horse battery staple"],
+  ]) {
+    const event = await stored(title!, text!);
+    expect([title, event.data!.withheld, event.body!.split("\n\n").at(-1)]).toEqual([title, true, "(It holds a password or code below its label: the text stays in Notes.)"]);
+  }
   for (const [title, text] of [
     ["Router", "Remember to change the router password"], ["Stepper", "Each channel has a STEP pin and a DIR pin 13"], ["Sign in", "https://example.com/authorize?code=true&client_id=4f1c"],
     ["Pi", "the code now uses ssh:host links"], ["Costs", "Season Pass: $120"], ["Pie", "Key lime pie\nlimes 4\nsugar 1 cup"],
   ]) {
     const event = await stored(title!, text!);
-    expect([title, event.data!.secret, event.body!.endsWith(text!)]).toEqual([title, false, true]);
+    expect([title, event.data!.withheld, event.body!.endsWith(text!)]).toEqual([title, false, true]);
   }
 });
