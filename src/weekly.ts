@@ -1,13 +1,11 @@
-// The Sunday message (09:00 local, once a week): the week's profile changes (profile layer only), each with the id that
-// takes it back, the library digest, and a short checkup, sent to the owner through notify. Plain lines a phone shows whole.
+// The Sunday message (09:00 local, once a week): the library digest and a short checkup, sent to the owner through
+// notify. Plain lines a phone shows whole.
 import pg, { type Pool } from "pg";
-import { ASSISTANT, OWNER, PROFILE_ON, ZONE } from "./config.js";
-import { git } from "./context/git.js";
-import { NOT_PRIVATE } from "./curator.js";
+import { ASSISTANT, OWNER, ZONE } from "./config.js";
 import { cursorOk, readCursor } from "./events/store.js";
 import { CARD_SOURCES } from "./library/cards.js";
 import { libraryDigest } from "./library/digest.js";
-import { judge } from "./memory/search.js";
+import { judge, visibleSql } from "./memory/search.js";
 import { EMBEDDER, embed } from "./memory/store.js";
 import { notify } from "./notify.js";
 import { localTime } from "./time.js";
@@ -16,20 +14,6 @@ import { workersAiSet } from "./workers-ai.js";
 const DAY = 86_400_000;
 const CURSOR = "weekly";
 const shortDay = (ms: number) => new Date(ms).toLocaleDateString("en-US", { timeZone: ZONE, weekday: "short", month: "short", day: "numeric" });
-
-/** The curator's and the corrections' commits in the context repo since `since`, newest first, in plain words. */
-async function profileChanges(since: Date): Promise<string[]> {
-  const log = await git(["log", `--since=${since.toISOString()}`, "--format=%h%x09%an%x09%s"]).catch(() => "");
-  return log.split("\n").filter(Boolean).flatMap(line => {
-    const [id, author, subject] = line.split("\t") as [string, string, string];
-    const curator = /^curator: (add|close) ([\w-]+)\.md: (.*?)(?: \([^()]*\))?$/.exec(subject);
-    if (curator) return [`- ${curator[1] === "add" ? "Added to" : "Closed in"} ${curator[2]}: ${curator[3]} · ${id}`];
-    const correction = /^correction \d+: (.*)$/.exec(subject);
-    if (!correction) return [];
-    const undone = /^undo ([0-9a-f]+)$/.exec(correction[1]!);
-    return [`- ${undone ? `Took back ${undone[1]}` : correction[1]} (asked by ${author}) · ${id}`];
-  });
-}
 
 /** Why search's two models failed a one-line call, nothing when they answered: the judge on Workers AI (not set is a
  *  failure too), the embeddings on Ollama or the EMBED_URL endpoint. */
@@ -47,8 +31,8 @@ export async function modelsCheck(): Promise<{ judge?: string; embeddings?: stri
   return { ...(judged ? { judge: judged } : {}), ...(embedded ? { embeddings: embedded } : {}) };
 }
 
-/** Without the judge search still answers, on fused rank alone, and nothing else says so; without embeddings search and
- *  the brief run without meaning, and nothing new is indexed. */
+/** Without the judge search still answers, on fused rank alone, and nothing else says so; without embeddings search runs
+ *  without meaning, and nothing new is indexed. */
 export async function modelsLine(): Promise<string> {
   const failed = await modelsCheck();
   if (!failed.judge && !failed.embeddings) return "- Search judge and embeddings answered.";
@@ -60,7 +44,6 @@ export async function modelsLine(): Promise<string> {
 
 /** The week's message, as the owner reads it. */
 export async function weeklyMessage(pool: Pool, now = new Date()): Promise<string> {
-  const changes = PROFILE_ON ? await profileChanges(new Date(now.getTime() - 7 * DAY)) : [];
   const connectors = (process.env.CONNECTORS ?? "").split(",").map(name => name.trim()).filter(Boolean);
   const { rows: cursors } = await pool.query<{ source: string; last_ok_at: Date | null; last_error: string | null }>(
     "SELECT source, last_ok_at, last_error FROM brain.cursors WHERE source = ANY($1)", [connectors]);
@@ -71,12 +54,11 @@ export async function weeklyMessage(pool: Pool, now = new Date()): Promise<strin
     return [`${name} ${row?.last_ok_at ? `last read ${shortDay(row.last_ok_at.getTime())}` : "never read"}${row?.last_error ? ` (${row.last_error.slice(0, 80)})` : ""}`];
   });
   const { rows: [backlog] } = await pool.query<{ n: number }>(
-    `SELECT count(*)::int AS n FROM memory.items i WHERE i.source = ANY($1) AND ${NOT_PRIVATE}
+    `SELECT count(*)::int AS n FROM memory.items i WHERE i.source = ANY($1) AND ${visibleSql("i")}
        AND NOT EXISTS (SELECT 1 FROM memory.cards c WHERE c.item_id = i.id) AND NOT EXISTS (SELECT 1 FROM memory.uncarded u WHERE u.item_id = i.id)`, [CARD_SOURCES]);
   const models = await modelsLine();
   return [
     `Your brain this week, ${shortDay(now.getTime())}`,
-    ...(PROFILE_ON ? [["Profile changes", ...(changes.length ? [...changes, `To take one back, tell ${ASSISTANT} "undo <id>".`] : ["None this week."])].join("\n")] : []),
     ["Library", (await libraryDigest(pool, now)).trim()].join("\n"),
     ["Checkup",
       stale.length ? `- Connectors behind: ${stale.join("; ")}.` : "- Every connector read in the last day.",

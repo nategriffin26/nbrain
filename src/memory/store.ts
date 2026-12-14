@@ -26,7 +26,7 @@ const EMBED_CONTEXT = 2 ** Math.ceil(Math.log2(3 * EMBED_CHARS + Buffer.byteLeng
 const Embeddings = z.object({ embeddings: z.array(z.array(z.number())) });
 const OpenAIEmbeddings = z.object({ data: z.array(z.object({ index: z.number(), embedding: z.array(z.number()) })) });
 /** An urgent embedding's deadline, every batch together: a warm query takes ~0.09 s, but Ollama unloads an idle model and
- *  loading it again took 4.2 s. A search or brief goes on without it past this. */
+ *  loading it again took 4.2 s. A search goes on without it past this. */
 const URGENT_MS = 6000;
 
 async function ollama(input: string[], signal: AbortSignal): Promise<number[][]> {

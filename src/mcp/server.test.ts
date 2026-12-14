@@ -106,6 +106,13 @@ describe.runIf(!!process.env.TEST_DATABASE_URL)("stateless HTTP lifecycle", () =
     expect(lastLog()).toMatchObject({ tool: name, status: 400 });
   });
 
+  it("bug: library's retired status filter was dropped silently and the call answered with every card; it is refused", async () => {
+    const client = await connect();
+    const result = await client.callTool({ name: "library", arguments: { query: "dense tables", status: "adopted" } });
+    expect(result.isError).toBe(true);
+    expect(result.content).toEqual([{ type: "text", text: expect.stringMatching(/nrecognized key.*"status"/s) }]);
+  });
+
   it("keeps missing server archives as internal failures", async () => {
     await pool.query("INSERT INTO memory.sessions(id,root_id,harness,original_path,archive_path,source_fingerprint,source_bytes,scope,prompt_count,part_count) VALUES('broken','broken','omp','/broken.jsonl',$1,'fixture',0,'work',0,1)", [`${home}/missing.jsonl.zst`]);
     const client = await connect();
@@ -126,10 +133,10 @@ describe.runIf(!!process.env.TEST_DATABASE_URL)("stateless HTTP lifecycle", () =
     const old = await connect();
     const calls = Array.from({ length: 4 }, () => old.callTool({ name: "sql", arguments: { sql: "SELECT pg_sleep(0.1)" } }));
     const fresh = await connect();
-    calls.push(...Array.from({ length: 12 }, (_, i) => (i % 2 ? old : fresh).callTool({ name: "fetch", arguments: { id: "now" } })));
+    calls.push(...Array.from({ length: 12 }, (_, i) => (i % 2 ? old : fresh).callTool({ name: "fetch", arguments: { id: "saved:fixture" } })));
     const results = await Promise.all(calls);
     expect(results).toHaveLength(16);
     expect(results.every(result => !result.isError)).toBe(true);
-    for (const result of results.slice(4)) expect(result.structuredContent).toMatchObject({ id: "now", metadata: { blocks: [] } });
+    for (const result of results.slice(4)) expect(result.structuredContent).toMatchObject({ id: "saved:fixture", page: 0 });
   });
 });

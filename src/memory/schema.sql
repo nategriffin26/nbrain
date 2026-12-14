@@ -1,7 +1,7 @@
 -- The brain's tables. Applied by the ingest process at start (idempotent). Two schemas:
 --   brain   the raw intake: one event per thing a connector or a capture read (events), each connector's position
 --           (cursors) and the model chosen for each role (model_roles). Connectors write here; nothing else does.
---   memory  everything derived from it, verbatim and searchable (items, chunks, people, records, notes, profile).
+--   memory  everything derived from it, verbatim and searchable (items, chunks, people, records, cards, sessions).
 --           memory/store.ts writes, memory/search.ts reads; memory-mcp reads it as memory_ro.
 -- pg_search wants pgvector's type in public.
 create extension if not exists vector schema public;
@@ -51,7 +51,7 @@ create table if not exists brain.cursors (
 	updated_at timestamptz not null default now()
 );
 
--- The model and thinking level of a role (reading, cards, extraction, curator); a role without a row uses the seed in models.ts.
+-- The model and thinking level of a role (reading, cards, extraction); a role without a row uses the seed in models.ts.
 create table if not exists brain.model_roles (
 	role text primary key,
 	model text,
@@ -64,7 +64,7 @@ create table if not exists brain.model_roles (
 -- from). One item per (source, ext_id): a later copy rewrites it in place.
 -- source: imessage | gmail | x | calendar | notes (Apple Notes) | monarch (bank and card transactions) | chat | omp | saved | research | skill | record | note | wiki | pages-<agent> (an agent's own pages) (and home | dream from an older store)
 -- kind: message | post | event | transaction | record | fact | note | page | doc
--- origin: event (from brain.events) | note (memory-mcp's remember) | skill (the skills index) | page (the pages index) | context (loaded from an older store; an event's copy wins over it)
+-- origin: event (from brain.events) | note (memory-mcp's retired remember tool) | skill (the skills index) | page (the pages index) | context (loaded from an older store; an event's copy wins over it)
 create table if not exists memory.items (
 	id text primary key,
 	source text not null,
@@ -222,9 +222,9 @@ create table if not exists memory.extracted (
 	at timestamptz not null default now()
 );
 
--- Retired (kept as history, read by nothing): notes a consolidation pass wrote over chats, sessions and texts, and the
--- life profile rewritten from them. Audited stale and noisy (most of them), they gave way to the profile files in the
--- context repo (curator.ts), which change only from the owner's own words and corrections.
+-- Retired: notes a consolidation pass wrote over chats, sessions and texts. Audited stale and noisy, they gave way to
+-- search over the record itself. Nothing in nbrain reads or writes the table, but Dross's brain screen counts its rows,
+-- so a fresh install still creates it.
 create table if not exists memory.notes (
 	id bigserial primary key,
 	kind text not null,
@@ -238,19 +238,10 @@ create table if not exists memory.notes (
 	created_at timestamptz not null default now()
 );
 alter table memory.notes add column if not exists kept_from bigint references memory.notes(id);
-create table if not exists memory.consolidated (
-	item_id text primary key,
-	hash text not null
-);
-create table if not exists memory.profile (
-	id boolean primary key default true check (id),
-	text text not null,
-	written_at timestamptz not null
-);
 
 -- What the owner marked private (the `private` tool): an item id, or a whole thread as thread:<source>:<thread>. Search,
--- briefs, the library and every derived layer leave it out; a life-scope search asking for private finds it. Deleting the
--- row undoes it.
+-- the library and every derived layer leave it out; a life-scope search asking for private finds it. Deleting the row
+-- undoes it.
 create table if not exists memory.private (
 	target text primary key,
 	why text,
@@ -258,24 +249,13 @@ create table if not exists memory.private (
 	at timestamptz not null default now()
 );
 
--- Corrections an agent passed on (the `correct` tool): what is wrong and what is right, about a record, card, item or
--- profile change when known. The curator applies each within a minute (records.superseded_by = 'correction:<id>', a
--- card rewritten, profile lines closed and added with this as their source); a line sourced to a correction changes only
--- by a later correction.
-create table if not exists memory.corrections (
-	id bigserial primary key,
-	target text,
-	text text not null,
-	by text not null,
-	at timestamptz not null default now()
-);
-
 -- The library: one card per bookmark, saved page or post worth keeping (library/cards.ts). id card:<item_id>.
 -- kind: tool | technique | reference | idea | read | person. what: what it is, in a sentence. why: why it fits the owner
 -- (their projects, tastes, what they asked for). craft: for a reference, what is good about it in craft terms. url: the
--- thing itself (a tool's site, the page a post points at) when that is not the item's url. status: new | tried | adopted |
--- dropped, set by an agent that used it (library_mark). capture: files under $BRAIN_HOME (screenshot png, archive html,
--- recording webm). hash: the item hash the card was written from; a changed item is carded again.
+-- thing itself (a tool's site, the page a post points at) when that is not the item's url. capture: files under
+-- $BRAIN_HOME (screenshot png, recording webm). hash: the item hash the card was written from; a changed item is carded
+-- again. An install from before Dec 2026 also has status columns, which library_mark set, and a corrected column, which
+-- correct set; both tools are retired and nothing reads the columns.
 create table if not exists memory.cards (
 	id text primary key,
 	item_id text not null unique references memory.items(id) on delete cascade,
@@ -285,10 +265,6 @@ create table if not exists memory.cards (
 	craft text,
 	projects text[] not null default '{}',
 	url text,
-	status text not null default 'new',
-	status_note text,
-	status_by text,
-	status_at timestamptz,
 	capture jsonb not null default '{}',
 	model text not null,
 	hash text not null,
@@ -296,9 +272,7 @@ create table if not exists memory.cards (
 	created_at timestamptz not null default now(),
 	updated_at timestamptz not null default now()
 );
-create index if not exists cards_by_kind on memory.cards (kind, status);
--- corrected: the fields a correction set, as {"what": "correction:<id>", …}; a later triage keeps those fields.
-alter table memory.cards add column if not exists corrected jsonb not null default '{}';
+create index if not exists cards_by_kind on memory.cards (kind);
 -- Items the triage read and found nothing worth a card in, by hash: a changed item is read again.
 create table if not exists memory.uncarded (
 	item_id text primary key references memory.items(id) on delete cascade,
@@ -594,10 +568,9 @@ drop policy if exists page_visibility on memory.items;
 create policy page_visibility on memory.items for select using (id not in (select memory.restricted_items()));
 drop policy if exists page_chunk_visibility on memory.chunks;
 create policy page_chunk_visibility on memory.chunks for select using (item_id not in (select memory.restricted_items()));
+-- memory_writer no longer inserts items or chunks (remember was retired); these policies only admitted it.
 drop policy if exists item_insert on memory.items;
-create policy item_insert on memory.items for insert with check (current_user='memory_writer');
 drop policy if exists chunk_insert on memory.chunks;
-create policy chunk_insert on memory.chunks for insert with check (current_user='memory_writer');
 
 -- SQL callers cannot bypass a session's private mark. Owners can still rebuild the projection.
 alter table memory.sessions enable row level security;
@@ -632,20 +605,28 @@ end $$;
 revoke execute on function memory.session_parts_containing(text) from public;
 
 -- memory-mcp's writer role, when it exists (`nbrain init` creates it with its password; memory_reader, the read-only role
--- memory_ro logs in through, is created and granted by records.ts prepareReader): memory_writer may INSERT a note
--- (memory.items/chunks), a capture (brain.events) or a correction, mark and unmark private, and set a card's status, so
--- sql, remember and the other writes can never reach anything else. It is never a member of memory_reader (that would
--- let it read every table); an install that made it one has that taken back here.
+-- memory_ro logs in through, is created and granted by records.ts prepareReader): memory_writer may INSERT a capture
+-- (brain.events) and mark and unmark private, so save and the other writes can never reach anything else. An install
+-- that granted it inserts on memory.items/chunks for the retired remember tool, on memory.corrections for the retired
+-- correct tool, or a card's status columns for the retired library_mark, has them taken back here. It is never a member
+-- of memory_reader (that would let it read every table); an install that made it one has that taken back here too.
 do $$ begin
 	if exists (select from pg_roles where rolname = 'memory_writer') then
 		grant usage on schema memory, brain to memory_writer;
-		grant insert on memory.items, memory.chunks, brain.events, memory.corrections to memory_writer;
-		grant usage on sequence memory.chunks_id_seq, memory.corrections_id_seq to memory_writer;
+		grant insert on brain.events to memory_writer;
+		revoke insert on memory.items, memory.chunks from memory_writer;
+		revoke usage on sequence memory.chunks_id_seq from memory_writer;
 		grant usage on all sequences in schema brain to memory_writer;
 		grant select, insert, delete on memory.private to memory_writer;
 		grant select (id, scope, harness) on memory.sessions to memory_writer;
 		grant execute on function memory.chat_thread(text,text) to memory_writer;
-		grant select (id), update (status, status_note, status_by, status_at, updated_at) on memory.cards to memory_writer;
+		if exists (select from information_schema.column_privileges where grantee = 'memory_writer' and table_schema = 'memory' and table_name = 'cards') then
+			revoke select (id), update (status, status_note, status_by, status_at, updated_at) on memory.cards from memory_writer;
+		end if;
+		if to_regclass('memory.corrections') is not null then
+			revoke insert on memory.corrections from memory_writer;
+			revoke usage on sequence memory.corrections_id_seq from memory_writer;
+		end if;
 		if exists (select from pg_auth_members m join pg_roles r on r.oid = m.roleid join pg_roles w on w.oid = m.member
 				where r.rolname = 'memory_reader' and w.rolname = 'memory_writer') then
 			revoke memory_reader from memory_writer;

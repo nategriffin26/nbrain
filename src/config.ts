@@ -5,7 +5,7 @@ import { homedir } from "node:os";
 
 export const BRAIN_HOME = process.env.BRAIN_HOME ?? `${homedir()}/.brain`;
 export const LOGS = process.env.BRAIN_LOGS ?? `${BRAIN_HOME}/logs`;
-/** The curated layer: the profile files, now.md, skills/ and styles/ (a git repo). */
+/** The curated layer: the work profile files, skills/ and styles/ (a git repo). */
 export const CONTEXT = process.env.BRAIN_CONTEXT ?? `${BRAIN_HOME}/context`;
 /** The owner's wall-clock zone: days, "this morning" and every rendered time are in it. */
 export const ZONE = process.env.TZ ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
@@ -36,20 +36,9 @@ export const ASSISTANT = process.env.ASSISTANT_NAME ?? "the assistant";
 /** The brain's name where an agent sees it: the MCP server name and the head of its instructions. */
 export const BRAND = process.env.BRAIN_NAME ?? "nbrain";
 
-/**
- * Whether the profile layer runs (BRAIN_PROFILE, on unless set): the brief, corrections, the curator's nightly pass and
- * now.md. Off, the brain is records only (ingest, search, fetch, sessions, changes, sql, person, library, saves, notes,
- * private marks) and the assistant keeps its own memory at ASSISTANT_MEMORY; the profile files stay in the context repo,
- * unread and unwritten, for switching back. The Sunday message runs either way, without its Profile changes part.
- */
-export const PROFILE_ON = (() => {
-  const value = process.env.BRAIN_PROFILE ?? "on";
-  if (value !== "on" && value !== "off") throw new Error(`BRAIN_PROFILE must be on or off, not ${value}`);
-  return value === "on";
-})();
-/** The assistant's own memory file that agents read at the start of a task when the profile layer is off. */
+/** The assistant's own memory file (ASSISTANT_MEMORY): the server's instructions tell agents to read it at the start of
+ *  a task for what holds about the owner and what is open now. Unset, they point nowhere. */
 export const ASSISTANT_MEMORY = process.env.ASSISTANT_MEMORY ?? "";
-if (!PROFILE_ON && !ASSISTANT_MEMORY) throw new Error("BRAIN_PROFILE=off needs ASSISTANT_MEMORY, the assistant's own memory file");
 
 /**
  * Agents' own pages (AGENT_PAGES, a comma list of agent=/absolute/root): the Markdown pages each agent keeps about itself

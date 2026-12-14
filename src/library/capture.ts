@@ -1,8 +1,8 @@
 // Captures of design references: how a reference card's page looks and moves, kept under $BRAIN_HOME/captures because
-// pages change and disappear. A full-page screenshot (PNG) and the page as one MHTML archive; a ~10 s WebM recording when
-// something moves on load (a playing video in view, or a visible share of the screen changing within a second). The
-// installed Google Chrome runs headless in a fresh, throwaway profile per page.
-import { mkdir, writeFile } from "node:fs/promises";
+// pages change and disappear. A full-page screenshot (PNG); a ~10 s WebM recording when something moves on load (a
+// playing video in view, or a visible share of the screen changing within a second). The installed Google Chrome runs
+// headless in a fresh, throwaway profile per page.
+import { mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { Pool } from "pg";
@@ -26,7 +26,7 @@ const VIDEO_SHARE = 0.05;
 const NOT_PAGES = /^(?:(?:www\.|mobile\.)?(?:x|twitter)\.com|t\.co|(?:www\.|m\.)?youtube\.com|youtu\.be)$/;
 const MEDIA = /\.(?:pdf|png|jpe?g|gif|webp|svg|mp4|mov|webm|zip)$/i;
 
-export interface Capture { screenshot?: string; archive?: string; recording?: string; none?: string; failed?: string }
+export interface Capture { screenshot?: string; recording?: string; none?: string; failed?: string }
 
 /** Whether a card gets captures: a reference whose url is a web page. */
 export function capturable(card: { kind: string; url?: string | null }): boolean {
@@ -88,7 +88,7 @@ async function seenMoving(context: BrowserContext, page: Page): Promise<boolean>
   finally { await blank.close(); }
 }
 
-/** Screenshot, archive and (when it moves) recording of `url`, written under $BRAIN_HOME as captures/<year>/<name>.*; answers their paths there. */
+/** Screenshot and (when it moves) recording of `url`, written under $BRAIN_HOME as captures/<year>/<name>.*; answers their paths there. */
 export async function capturePage(browser: Browser, url: string, name: string, now = new Date()): Promise<Capture> {
   const base = join("captures", String(now.getUTCFullYear()), name);
   await mkdir(dirname(join(BRAIN_HOME, base)), { recursive: true });
@@ -103,9 +103,6 @@ export async function capturePage(browser: Browser, url: string, name: string, n
     // a long page of live canvases takes a while to draw whole
     await page.screenshot({ path: join(BRAIN_HOME, `${base}.png`), fullPage: true, timeout: SHOT_TIMEOUT, ...(height > MAX_HEIGHT ? { clip: { x: 0, y: 0, width: VIEWPORT.width, height: MAX_HEIGHT } } : {}) });
     capture.screenshot = `${base}.png`;
-    const { data } = await (await context.newCDPSession(page)).send("Page.captureSnapshot", { format: "mhtml" });
-    await writeFile(join(BRAIN_HOME, `${base}.mhtml`), data);
-    capture.archive = `${base}.mhtml`;
   } finally { await context.close(); }
   if (!moving) return capture;
   // recording starts with the context, so the page is loaded again in one that records

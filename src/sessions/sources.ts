@@ -439,6 +439,10 @@ async function* traceSources(root: string, thread: string, botId: string | null)
   }
 }
 
+/** Rakazo's thread counters change with every message. Archived, they made each version of a thread differ from the next
+ *  at its first line, so no superseded version was a byte prefix of the latest and none could be pruned. */
+const VOLATILE_THREAD_FIELDS: Record<string, true> = { nextEventSeq: true, nextMessageSeq: true, unread: true };
+
 async function fileSessionHeader(path: string, harness: "omp" | "claude" | "codex"): Promise<{ id: string; parentPath?: string } | null> {
   if (harness === "claude") return { id: `cc:${basename(path, ".jsonl")}` };
   const stream = createReadStream(path, { encoding: "utf8" });
@@ -628,7 +632,8 @@ async function* discoverHarnessSources(options: SessionSourceOptions): AsyncGene
             const thread = await client.query<{ row: Row }>("SELECT row_to_json(t) AS row FROM public.threads t WHERE id = $1", [id]);
             if (!thread.rows[0] || !fingerprint.rows[0]) throw new Error("Session source was removed during discovery");
             const messages = await client.query<{ row: Row }>('SELECT row_to_json(m) AS row FROM public.messages m WHERE "threadId" = $1 ORDER BY seq, id', [id]);
-            const raw = Buffer.from(exportRows("thread", thread.rows.map(r => test ? { ...r.row, test } : r.row)) + exportRows("message", messages.rows.map(r => r.row)));
+            const rows = thread.rows.map(r => ({ ...Object.fromEntries(Object.entries(r.row).filter(([key]) => !VOLATILE_THREAD_FIELDS[key])), ...(test ? { test } : {}) }));
+            const raw = Buffer.from(exportRows("thread", rows) + exportRows("message", messages.rows.map(r => r.row)));
             await client.query("COMMIT");
             return { raw, sourceFingerprint: prefix + fingerprint.rows[0].fingerprint };
           } catch (error) { await client.query("ROLLBACK"); throw error; } finally { client.release(); }

@@ -1,8 +1,8 @@
 # How nbrain works
 
-Two processes do the work. Ingest (`bin/run-ingest.sh`, `src/ingest.ts`) reads sources into `brain.events`, indexes them into schema `memory` and runs the upkeep loops. memory-mcp (`bin/run-memory-mcp.sh`, `src/mcp/server.ts`) serves the record and the context repo to agents. Both read `$BRAIN_HOME/env`.
+Two processes do the work. Ingest (`bin/run-ingest.sh`, `src/ingest.ts`) reads sources into `brain.events`, indexes them into schema `memory` and runs the upkeep loops. memory-mcp (`bin/run-memory-mcp.sh`, `src/mcp/server.ts`) serves the record, the library and the skills in the context repo to agents. Both read `$BRAIN_HOME/env`.
 
-The layers build on each other. The record is everything read, verbatim. The profile, now and the library are derived from it and live in small, readable places: the profile and now as files in the context repo (`$BRAIN_HOME/context`, a git repo), the library as cards in Postgres. The brief is cut from all three for each task. The reasons behind each choice, with sources, are in [research](research.md).
+The record is everything read, verbatim. The library is derived from it: a card per bookmark or save, in Postgres. Skills and styles live as files in the context repo (`$BRAIN_HOME/context`, a git repo). What the assistant knows about the owner and what is open now is the assistant's own memory, outside nbrain: set `ASSISTANT_MEMORY` to its file and the server's instructions tell every agent to read it at the start of a task. The reasons behind each choice, with sources, are in [research](research.md).
 
 ## Sources
 
@@ -27,7 +27,7 @@ These arrive without a connector:
 
 - `chat`: conversations your own bots write into `brain.events` as `chat.turn` events. No connector for them ships here. A writer that files a turn for one of your agents (`data.agent` on the event) makes it that agent's part of the record.
 - `saved` and `research`: what the `save` tool or `nbrain save` keeps. `nbrain save … --as research` stores a research write-up as source `research`: searchable by work tokens, never carded.
-- `note`: what agents leave with `remember`, searchable at once. A note kept with a work token is that agent's part.
+- `note`: notes agents left with the retired `remember` tool. A note kept with a work token is that agent's part.
 - `pages-<agent>`: the Markdown pages each agent keeps in `AGENT_PAGES`. A Git notebook contributes only committed files, even when a file has unsaved changes or a staged deletion. Other folders contribute their files on disk. The index skips journals, hidden folders and symlinks. It replaces changed pages and removes deleted pages within a minute. Marking a source private hides a page that cites it immediately. The next pass indexes the remaining lines.
 
 An item can be marked as one agent's part of the record (`memory.items.agent`): its pages, its chats, and anything else a writer files for it, such as a work agent's work items. Unmarked items are your own record.
@@ -71,7 +71,7 @@ What comes back is built to be read honestly:
 
 Each result's `quote` is the passage where the query's words meet, about 600 characters. The first three results that are not text conversations quote up to 2,400 characters, which is a whole receipt, notice or chat turn in most cases: in replays of 303 real Dross searches, the share of returned answer items that showed every fact Dross needed rose from 56% to 65%, for 36% more result text. Pass a result's `chunk` to `fetch` to open its quote, including the end of a passage that crosses a page break. To read a document in order, pass its `id` and a zero-based page number. The first page includes the outline.
 
-`fetch` opens one result (or `<id>#<chunk>`) in 8 KB pages with the people on it and the neighbouring messages of its thread; it also opens a library card (`card:…`), the profile (`profile`) or now (`now`). `changes` lists what arrived since a time ("yesterday", "this morning", "3 days ago", "Monday" for the most recent one, a date), newest first, grouped by thread, with a count per source. `person` answers who someone is. `sql` runs one read-only `SELECT` over schema `memory` as a role that can read nothing else; it is the way to count, sum or pick the latest.
+`fetch` opens one result (or `<id>#<chunk>`) in 8 KB pages with the people on it and the neighbouring messages of its thread; it also opens a library card (`card:…`). `changes` lists what arrived since a time ("yesterday", "this morning", "3 days ago", "Monday" for the most recent one, a date), newest first, grouped by thread, with a count per source. `person` answers who someone is. `sql` runs one read-only `SELECT` over schema `memory` as a role that can read nothing else; it is the way to count, sum or pick the latest.
 
 `citations` checks multiple sources in one call. Pass `{"citations":[{"id":"session:dr:thread#message"},{"id":"imessage:42"}]}`. The results follow the same order. Include `revision` alongside `id` to check for an edit. A missing, private or inaccessible source returns `{"state":"unavailable"}`. Use `fetch` to read the original. An elapsed calendar slot says nothing about whether anyone attended.
 
@@ -93,7 +93,7 @@ A copy of the record inside a tool result would outlive a private mark on the or
 
 Only direct user messages in Dross count as prompts. Webhooks and messages in test bots (names starting with `ZZ`) remain in the transcript. Decision cards include the terms shown and the selected label or typed reply. Credential and code inputs are excluded. In omp, the launcher's report instructions identify a worker brief. Later messages you type in that session still count as prompts.
 
-Coding sessions are work scope; Dross threads and life-tool results require life scope. Nested Executor calls and persistent evaluation cells retain life provenance. A session private mark hides it and its descendants from session listing, search, fetch and SQL, without a private-read override. The existing brief, profile and curator continue to use owner turns, not the full transcript index. Session hits carry no answer-strength verdict: fetch receipts before citing them.
+Coding sessions are work scope; Dross threads and life-tool results require life scope. Nested Executor calls and persistent evaluation cells retain life provenance. A session private mark hides it and its descendants from session listing, search, fetch and SQL, without a private-read override. Session hits carry no answer-strength verdict: fetch receipts before citing them.
 
 Use `private` with `session:dr:<thread>#<message>` to hide that Dross message and its runs, including replies, tool calls, cards and retries. A tool-call receipt, `session:dr:<thread>@<day>#<run>:…`, hides its run the same way. Other turns in the thread stay visible. Use `session:dr:<thread>` for the whole conversation, its tool calls included. Both forms hide the corresponding chat copies even in SQL and with `private: true`. To undo a mark, pass the same ID and `private: false`.
 
@@ -107,72 +107,23 @@ For the latest notice, filter `records` by `superseded_by IS NULL`. Payments are
 
 To regroup existing receipts and orders once after updating, run `psql "$DATABASE_URL" -1 -v ON_ERROR_STOP=1 -f bin/repair-records.sql`. This also combines references written with and without a leading `#`. It does not read the messages with a model or change their text.
 
-## The profile
-
-Short statements about the owner in markdown files in the context repo:
-
-| File | Scope |
-|---|---|
-| `basics.md`, `work-style.md`, `principles.md`, `tastes.md`, `goals.md`, `projects.md`, `outputs.md` | work |
-| `life.md` | life |
-| `closed.md` | read by nothing; every line that left the profile |
-
-Each statement is one `- ` line that ends with where it came from and when:
-
-```markdown
-- Plain words, outcome first. <!-- omp:abc123#4 2026-10-22 -->
-```
-
-The source is an item id (the owner's words in a chat, session or note), `correction:<id>`, or `owner` for a line written by hand; a line with no comment is the owner's own. Lines under a `## Always` heading go into every brief of their file's scope; the rest are picked by how near they are to the task. A line is never deleted: closing it moves it to `closed.md` with the day, who closed it, why and where it came from. Files have no size cap: the brief picks the lines that fit each task within its own budget, so a true line never waits for room.
-
-### The curator
-
-Besides the owner's own hand, the curator (`src/curator.ts`) is the only writer of these files. It closes and adds lines and never rewrites a file. Each change is its own git commit, so `git log -p` in the context repo is the audit trail.
-
-- **Corrections, within a minute.** An agent passes on what is wrong with `correct`. The curator closes the wrong profile lines and adds the right one, retracts records that were never true, rewrites a library card (and the context lines search finds it by), or has now rewritten, and commits in the name of the agent that passed it on. A line sourced to a correction changes only by a later correction, and a card field a correction set survives the card being read again, so nothing overwrites what the owner fixed.
-- **Nightly, from the owner's own words.** At 03:30 it reads what reached the record since its last run: the owner's turns in chats with the bots, the owner's prompts in coding sessions, notes agents left, and records the owner is a party to, never anything private. It proposes closes and additions that each quote the item they come from word for word; an edit whose quote is not in that item is dropped. Other people's words are never evidence. Most nights the right answer is no change.
-- **Undo, weekly.** The Sunday message lists the week's changes with their commit ids. Telling the assistant "undo `<id>`" passes a correction that takes that commit back: the lines it added leave, and the lines it removed return. An undo is refused, and logged, when a later change already took away lines it added, since bringing the old line back would stand it beside the newer one.
-
-## Now
-
-`now.md` says what is in flight, rewritten whole at 05:30 each day and by `nbrain now`, never edited by hand. One model call writes it from the last 7 days:
-
-- A block per repo with commits in the last week under `NOW_ROOTS` (each folder and its children), from its commits, its fresh `local/nstack/*.md` ledgers, and the owner's prompts in coding sessions run there.
-- A block per desk under `NOW_DESKS` with fresh files, a fresh `memory/<desk>/journal.md`, or chats and notes this week.
-- A `Life` block (life scope) from the next 14 days: calendar, bills due, appointments and commitments, and what the owner told the bots this week.
-
-Corrections from the last two weeks override what they contradict. A work block has at most four lines plus when it was last touched, since the brief shows a project's block whole. Under each block's heading, `<!-- dirs: … -->` names the directories and names it answers to, so a brief for a project or a working directory finds its block.
-
 ## The library
 
-Every X bookmark and saved page is read once per version by the reading model, with the work profile and now in hand, and either becomes a card or is set aside as not worth one. Research notes stay record only. A card has:
+Every X bookmark and saved page is read once per version by the reading model, with the owner's work profile files (`basics.md`, `tastes.md`, `goals.md`, `projects.md`, `outputs.md`) from the context repo in hand, and either becomes a card or is set aside as not worth one. The owner keeps those files by hand; nothing in nbrain writes them. The model gets only the owner's own lines: a line whose comment cites an item, written by the retired curator, is left out, because nothing removes it once that item is marked private. Research notes stay record only. A card has:
 
 - `kind`: tool, technique, reference, idea, read or person.
 - `what` it is and `why` it fits the owner, a sentence each; they become every chunk's context line, so plain search finds the item by them.
-- `projects` it bears on, from now's blocks and `projects.md`; a save's `project` comes first.
+- `projects` it bears on, from the names `projects.md` lines lead with; a save's `project` comes first.
 - `craft`, for a reference: what is good about it in terms of type, layout, motion, density or colour.
-- `status`: new, tried, adopted or dropped.
 
-Each reference card whose link is a web page gets captures under `$BRAIN_HOME/captures`: a full-page screenshot, an MHTML archive and, when the page moves on load, a ten-second WebM recording. Google Chrome runs headless in a throwaway profile for each page. A page that is not a web page, or fails, is marked and not tried again. Without Chrome the run stops, logs it, and leaves the cards to try later.
+Each reference card whose link is a web page gets captures under `$BRAIN_HOME/captures`: a full-page screenshot and, when the page moves on load, a ten-second WebM recording. Google Chrome runs headless in a throwaway profile for each page. A page that is not a web page, or fails, is marked and not tried again. Without Chrome the run stops, logs it, and leaves the cards to try later.
 
-`library` finds cards for a plain description ("drag and drop for React", "dense dashboard tables"), each strong or weak as search judged it. With no strong card it also returns up to five strong raw matches among bookmarks and saves that have no card, as `uncarded`. `library_mark` records what came of trying one, in a line. The Sunday message's library part counts the cards the week added and lists up to five untried cards for projects in flight, one per project first, this week's first.
-
-## The brief
-
-`brief` is the first call of a task: the task in a sentence and, when there is one, the project (a name, a repo directory or the working directory). It is built per call, under 1,500 tokens:
-
-1. **Rules for this work.** The caller's `## Always` lines, then up to 12 profile lines a model (the `brief` role) picks as bearing on the task, most important first. The model reads every line, so a line that matters without sharing the task's words is found, and lines about other projects stay out.
-2. **Now.** The project's block. With no block for the project, the one block the same model picks as this task's own work, or none.
-3. **Earlier on this.** Up to three strong record results for the task, the project's own coding sessions first, so an agent does not redo what was done or reopen what was settled.
-4. **Worth loading.** Up to three: the default style when the task is screen work, skills search finds strong for it, and strong library cards, each with the call that loads it.
-
-Within the budget, room goes first to the pointers and Always lines; past it, the picked lines go first, then the record results. When the pick fails or takes over 15 s, the profile keeps its own order and no other project's block shows. Scopes apply: a work token's brief has no `life.md`, Life block, mail or texts. Agents call it themselves (the server's instructions say to, first); it is never pushed into a session, because on ten real tasks sessions that called it beat sessions handed it at the start 7 to 1. `nbrain brief --task "…" [--project …]` prints one from memory-mcp over HTTP.
+`library` finds cards for a plain description ("drag and drop for React", "dense dashboard tables"), each strong or weak as search judged it. With no strong card it also returns up to five strong raw matches among bookmarks and saves that have no card, as `uncarded`. The Sunday message's library part counts the cards the week added and lists up to five of them, newest first.
 
 ## The Sunday message
 
-Once a week, at the first tick from 09:00 on Sunday, ingest sends a message through `BRAIN_NOTIFY`, a command that gets the text on stdin (a mail command, a push service's CLI, or the assistant's own channel, which is asked to pass it on word for word). Without `BRAIN_NOTIFY`, the message goes to ingest's log instead and the week counts as done. It has three parts; with the profile layer off (`BRAIN_PROFILE=off`) the first is left out and the digest lists this week's untried cards instead of those for projects in flight:
+Once a week, at the first tick from 09:00 on Sunday, ingest sends a message through `BRAIN_NOTIFY`, a command that gets the text on stdin (a mail command, a push service's CLI, or the assistant's own channel, which is asked to pass it on word for word). Without `BRAIN_NOTIFY`, the message goes to ingest's log instead and the week counts as done. It has two parts:
 
-- **Profile changes** (profile layer only). Each curator and correction commit of the week in plain words, with the id that takes it back.
 - **Library.** The digest above.
 - **Checkup.** Which connectors failed or fell behind, whether the search judge and embeddings answered, and how many bookmarks and saves still need cards.
 
@@ -185,10 +136,7 @@ Once a week, at the first tick from 09:00 on Sunday, ingest sends a message thro
 | `memory_events` | every minute | Events to items and chunks, with embeddings |
 | `memory_records` | every minute | Records out of new mail and texts; calendar events as appointments |
 | `library_triage` | every minute | A card or a skip for each new bookmark and save; summary, tags and chunk context for saves |
-| `library_capture` | every 5 minutes | Screenshot, archive and recording for reference cards |
-| `curator_corrections` | every minute | Corrections into the profile, records, cards and now |
-| `curator_nightly` | 03:30 | The owner's own words into the profile |
-| `now` | 05:30 | `now.md` rewritten |
+| `library_capture` | every 5 minutes | Screenshot and recording for reference cards |
 | `weekly` | Sunday from 09:00 | The Sunday message |
 | `memory_skills` | every minute | Skills and styles into search |
 | `memory_pages` | every minute | Agents' own pages into search; deleted pages out |
@@ -201,24 +149,24 @@ Every caller is a token: an agent name and its scopes. A tool is offered to a to
 
 | Tool | Scopes |
 |---|---|
-| `brief`, `search`, `sessions`, `session_search`, `changes`, `library`, `skill_get` | work, life |
+| `search`, `sessions`, `session_search`, `changes`, `library`, `skill_get` | work, life |
 | `fetch` | work, life, archive |
 | `person` | life |
 | `sql` | archive |
-| `save`, `remember`, `correct`, `private`, `library_mark`, `skill_save` | write |
+| `save`, `private`, `skill_save` | write |
 
-- `work` reads the work profile files and now's project blocks, and searches and opens only X bookmarks, saved pages, research notes, skills, coding sessions and an older store's `wiki` from your own record, plus the part of the record marked for the agent the token is named for (its pages, chats, notes and work items). Another agent's part needs life scope: it holds what that agent knows of your life or work.
-- `life` adds `life.md`, the Life block, people and every source, including mail, texts, calendar, records, chats and notes, and private items when asked.
+- `work` searches and opens only X bookmarks, saved pages, research notes, skills, coding sessions and an older store's `wiki` from your own record, plus the part of the record marked for the agent the token is named for (its pages, chats, notes and work items). Another agent's part needs life scope: it holds what that agent knows of your life or work.
+- `life` adds people and every source, including mail, texts, calendar, records, chats and notes, and private items when asked.
 - `archive` adds `sql` and `fetch` of any item.
 - `write` signs each write with the token's agent name, never a name the caller gives.
 
 Privacy and safety:
 
 - **Local.** Postgres, the context repo and embeddings run on your machine. The server listens on 127.0.0.1; anything remote comes through a proxy you set up ([connect](connect.md#remote-access)).
-- **What leaves.** Brain content leaves only in model calls: to Workers AI (each search's query and its first 30 hits, to judge) and to `LLM_URLS` (records, library triage, image descriptions, the curator, now); and in the Sunday message through `BRAIN_NOTIFY`. Other outbound requests fetch what you asked to keep: a saved URL, X bookmarks and their links, YouTube transcripts, the pages of reference cards.
-- **Private.** `private` marks an item or its whole thread. Search, `fetch`, `changes`, briefs, the curator's evidence, now, the library and its captures leave it out; only a life-scope `search` or `fetch` with `private: true` opens it. Within a minute, profile and `closed.md` lines sourced to it (or to a record read from it) are removed in one commit, and now is rewritten; corrections about it are never shown to a model. It stays in the record, and `sql` still reads it.
+- **What leaves.** Brain content leaves only in model calls: to Workers AI (each search's query and its first 30 hits, to judge) and to `LLM_URLS` (records, library triage, image descriptions); and in the Sunday message through `BRAIN_NOTIFY`. Other outbound requests fetch what you asked to keep: a saved URL, X bookmarks and their links, YouTube transcripts, the pages of reference cards.
+- **Private.** `private` marks an item or its whole thread. Search, `fetch`, `changes`, the library and its captures leave it out; only a life-scope `search` or `fetch` with `private: true` opens it. It stays in the record, and `sql` still reads it.
   Session private marks also hide the corresponding owner turns from ordinary reads. Marking one omp item private hides its prompt and the response up to the next prompt in session listings, searches and fetches. Session catalog and part tables enforce session private marks for SQL readers. Private sessions have no read override.
-- **Least privilege.** The server never gets the Postgres superuser. It reads as `memory_ro`, which can only `SELECT` schema `memory`, and writes as `memory_writer`, which can only insert notes, saves and corrections, mark and unmark private, and set a card's status.
+- **Least privilege.** The server never gets the Postgres superuser. It reads as `memory_ro`, which can only `SELECT` schema `memory`, and writes as `memory_writer`, which can only insert saves and mark and unmark private.
 - **Hashed tokens.** `$BRAIN_HOME/memory-mcp/tokens.json` stores only the SHA-256 of each token.
 - **Logs and a kill switch.** Each call is logged with its arguments clipped and never its result; writes log metadata only. Caller-fixable input errors log numeric `400` and return their corrective message; scope refusals log `"refused"`. Internal failures log `"error"` and return a generic message. Health readers must exclude caller errors and refusals. `touch $BRAIN_HOME/memory-mcp/DISABLED` makes `/mcp` answer 503.
 
@@ -229,10 +177,10 @@ A skill says how you want a kind of work done; a style says how your things shou
 A visual style is a design system an agent can build from: `DESIGN.md` in [Google's open format](https://github.com/google-labs-code/design.md) (exact tokens, the reason for each, and the rules), `components/` (a doc and a screenshot per state for each component), `blocks/` (real sections built from the components) and `screens/` (a real screen rebuilt from DESIGN.md alone, beside the original). `skill_get` returns its DESIGN.md with an index of its components and blocks; `skill_save` runs Google's linter on DESIGN.md and refuses errors. A style without DESIGN.md is a prose style: how writing reads.
 
 - **Authored** after you approve finished work. The agent loads the built-in guide (`nbrain/write-skill` or `nbrain/write-style`), distills from that session (your corrections quoted, each rule with its reason and value) and calls `skill_save`. Each save is a git commit signed with the agent's name. An update must pass the digest of the `SKILL.md` it read, so writers merge instead of rewriting from memory.
-- **Found** without being asked for: each skill is indexed for search within a minute, the brief points to the ones search finds strong for the task, and the server instructions carry the catalog.
+- **Found** without being asked for: each skill is indexed for search within a minute, and the server instructions carry the catalog.
 - **Loaded** 1-3 per task. In SkillsBench, one skill added 18.0 points and two or three added 19.0, but four or more added only 10.1. Compact skills beat comprehensive ones, and skills an agent wrote for itself before the task scored below none ([research](research.md#skills-and-styles)).
 
-A style becomes the default only when you say so; the brief points to it for screen work. From a shell: `nbrain skill list`, `nbrain skill show <name>`, `nbrain skill check <dir>`.
+A style becomes the default only when you say so. From a shell: `nbrain skill list`, `nbrain skill show <name>`, `nbrain skill check <dir>`.
 
 ## The eval
 

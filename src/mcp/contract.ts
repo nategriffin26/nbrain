@@ -1,20 +1,19 @@
 // The memory tools' public contract (names, descriptions, inputs) every connected agent sees. Bots call them by name:
-// add tools freely; renaming one or changing its inputs breaks them. The set, by layer:
-//   brief                       start of a task: the rules for this work, where the project stands, what to load
+// add tools freely; renaming one, retiring one or changing its inputs breaks them. A retired input is refused, not
+// dropped, so an old call fails instead of quietly asking for something else. The set, by layer:
 //   search, fetch, changes, sql the record, verbatim (search and fetch are also the shape ChatGPT deep research calls)
 //   person                      who someone is
-//   library, library_mark       tools, techniques, references and reads the owner kept, and what came of trying them
-//   save, remember, correct, private   writes: keep a thing, leave a note, fix what is wrong, keep something out
+//   library                     tools, techniques, references and reads the owner kept
+//   save, private               writes: keep a thing, keep something out
 //   skill_get, skill_save       how a kind of work is done and how things look
 import * as z from "zod";
-import { OWNER, PROFILE_ON, ZONE } from "../config.js";
+import { OWNER, ZONE } from "../config.js";
 import { WORK_SOURCES } from "./types.js";
 
 const O = OWNER.name;
 const OS = `${O}'s`;
 
 export const CARD_KINDS = ["tool", "technique", "reference", "idea", "read", "person"] as const;
-export const CARD_STATUSES = ["new", "tried", "adopted", "dropped"] as const;
 export const ITEM_SOURCES = [...WORK_SOURCES, "gmail", "imessage", "calendar", "notes", "monarch", "record", "chat", "note", "home", "dream"];
 /** Models pass one source as a bare string as often as a list; both mean the same filter. */
 const SOURCES = z.preprocess(value => typeof value === "string" ? [value] : value, z.array(z.string()))
@@ -22,14 +21,6 @@ const SOURCES = z.preprocess(value => typeof value === "string" ? [value] : valu
 const PERSON = z.string().optional().describe(`A contact name or ID. Use ${O} for messages ${OWNER.they} sent.`);
 
 export const MCP_TOOLS = {
-  brief: {
-    description:
-      `Start here, once per task. A short brief on ${O} for the work in hand: the rules ${OWNER.they} set for this kind of work, where the project stands now, and up to three skills or library cards worth loading. Pass the task in a sentence (or the request as given) and the project when there is one. Then search for specifics.`,
-    input: z.object({
-      task: z.string().min(3).max(2000).describe("What you are about to do, in a sentence, or the request as given"),
-      project: z.string().max(200).optional().describe('The project, repo directory or desk, e.g. "nbrain" or "~/Projects/nbrain"'),
-    }),
-  },
   search: {
     description:
       `Search ${OS} record: texts, mail, records, calendar, Apple Notes, bank and card transactions, bookmarks, saves, research, chats, coding turns, notes and skills. Pass a result's chunk to fetch to open its quote before citing it. Weak results share words or meaning but may not answer. nothing_strong means no strong answer was found. Open coding hits even when weak: a short turn cannot establish whether the full session answers. Use session_search for transcripts, sessions for a complete time window. folded lists related items oldest first. exact: true matches literally, case-insensitive, newest first, in text, title, sender and recipients. Filters: person, source, from/to (YYYY-MM-DD or ISO; a bill's due date or an appointment's time counts as its date). With filters, outside_filters lists up to five hits they left out and which filter excluded each; check it before concluding nothing matched.`,
@@ -66,7 +57,7 @@ export const MCP_TOOLS = {
   },
   fetch: {
     description:
-      `Pass the search result's chunk as id to open its quote. For the whole document, use its id with page (zero-based). Open a full session (session:<id>) or the selected entry (session:<id>#<entry>); ${PROFILE_ON ? `a library card (card:…); ${OS} profile (profile); or now` : "or a library card (card:…)"}. Sessions render prompts and answers in full, tool calls on one line and tool results' first line, in 8 KB pages. A selected tool result expands to its indexed 2 KB. Private sessions cannot be opened.`,
+      `Pass the search result's chunk as id to open its quote. For the whole document, use its id with page (zero-based). Open a full session (session:<id>) or the selected entry (session:<id>#<entry>); or a library card (card:…). Sessions render prompts and answers in full, tool calls on one line and tool results' first line, in 8 KB pages. A selected tool result expands to its indexed 2 KB. Private sessions cannot be opened.`,
     input: z.object({ id: z.string(), page: z.number().optional(), private: z.boolean().optional().describe(`Open something ${O} marked private; only when ${OWNER.they} asks about it`) }),
   },
   citations: {
@@ -89,7 +80,7 @@ export const MCP_TOOLS = {
       `records: bills, payments, receipts, orders and appointments read out of ${OWNER.their} mail, texts and calendar (id, item_id, type bill|payment|order|appointment|commitment|request|plan|family_date, org, title, amount, currency, due_at, paid_at (a payment's day, an order's day), start_at, end_at, status, ref, at, superseded_by); filter \`superseded_by is null\`: a set one was replaced by a later record or retracted by a correction. ` +
       "items: every text, mail, post, calendar event, Apple Note, bank or card transaction, chat turn, coding session turn, saved page, note and skill (id, source imessage|gmail|x|calendar|notes|monarch|record|chat|omp|saved|skill|note|wiki, kind, thread, title, at, sender, sender_name, from_me, url, body, meta); never select body of many rows. A monarch item's meta holds its transaction: date, amount (outflows negative), pending, merchant, category, account. " +
       "item_people(item_id, person_id, role sender|recipient|mentioned|subject); people(id, kind person|org|self, name, aliases jsonb, handles jsonb of emails and phones, relationship). " +
-      `cards: the library (id, item_id, kind ${CARD_KINDS.join("|")}, what, why, craft, projects text[], url, status ${CARD_STATUSES.join("|")}, status_note, at). ` +
+      `cards: the library (id, item_id, kind ${CARD_KINDS.join("|")}, what, why, craft, projects text[], url, at). ` +
       "sessions: full transcript catalog (id, root_id, harness, parent_id, project, cwd, started, ended, prompt_count, part_count, scope). session_parts: redacted message parts (session_id, entry, ordinal, at, role, kind, tool, scope, text); join session_id to sessions.id. Private sessions are excluded. " +
       "Example: select org, count(*), sum(amount) from records where type = 'payment' and org ilike '%venmo%' and superseded_by is null and paid_at >= '2026-01-01' group by org. Open a row's item with fetch.",
     input: z.object({ sql: z.string().describe("One SELECT statement") }),
@@ -101,27 +92,18 @@ export const MCP_TOOLS = {
   },
   library: {
     description:
-      `${OS} library: tools, techniques, design references, ideas, reads and people worth following that ${OWNER.they} bookmarked or saved, each a card saying what it is, why it fits ${OWNER.them}, which projects it bears on, and whether ${OWNER.they} tried it (${CARD_STATUSES.join(", ")}). Design references carry a full-page screenshot and a note on their craft. Look here before picking a tool, library, technique or look ("drag and drop for React", "dense dashboard tables"). When no card is strong, uncarded lists up to five strong raw matches among bookmarks and saves that have no card; open one with fetch. Filters: kind, project, status.`,
-    input: z.object({
+      `${OS} library: tools, techniques, design references, ideas, reads and people worth following that ${OWNER.they} bookmarked or saved, each a card saying what it is, why it fits ${OWNER.them} and which projects it bears on. Design references carry a full-page screenshot and a note on their craft. Look here before picking a tool, library, technique or look ("drag and drop for React", "dense dashboard tables"). When no card is strong, uncarded lists up to five strong raw matches among bookmarks and saves that have no card; open one with fetch. Filters: kind, project.`,
+    // strict: the retired status filter fails loudly rather than returning cards of every status
+    input: z.strictObject({
       query: z.string().min(1).max(500),
       kind: z.enum(CARD_KINDS).optional(),
       project: z.string().max(200).optional(),
-      status: z.enum(CARD_STATUSES).optional(),
       limit: z.number().optional().describe("Cards, default 8, at most 20"),
-    }),
-  },
-  library_mark: {
-    description:
-      `Record what came of using a library card for ${O}: tried, adopted or dropped, with one line on why. The weekly digest and later briefs read it.`,
-    input: z.object({
-      id: z.string().describe("The card id, card:…"),
-      status: z.enum(["tried", "adopted", "dropped"]),
-      note: z.string().min(3).max(300).describe("What happened, in a line"),
     }),
   },
   save: {
     description:
-      `Keep a web page, article, PDF, video, post or a pasted note/file in ${OS} brain, verbatim: searchable within about a minute, and a library card within minutes (a design site also gets a full-page screenshot). Give one of url, text or file (a path on this machine, local callers only). Pass why (why it is being saved, from the conversation): it is what ${O} will look for later. Use it when ${O} says save this / put this in my brain. Saving the same thing again answers already: true.`,
+      `Keep a web page, article, PDF, video, post or a pasted note/file in ${OS} brain, verbatim: searchable within about a minute, and a library card within minutes (a design site also gets a full-page screenshot). Give one of url, text or file (a path on this machine, local callers only). Pass why (why it is being saved, from the conversation): it is what ${O} will look for later. Use it when ${O} says save this / put this in my brain. Saving the same thing again answers already: true. Every work agent and the library's reading model can read a save, so never use it for your own notes about ${O} or ${OWNER.their} life.`,
     input: z.object({
       url: z.string().optional().describe("A page, article, PDF, YouTube video or X post"),
       text: z.string().optional().describe("A note or pasted text, kept verbatim"),
@@ -129,22 +111,6 @@ export const MCP_TOOLS = {
       title: z.string().optional(),
       why: z.string().optional().describe("Why it is being saved, in the owner's terms"),
       project: z.string().max(200).optional().describe("The project it is for, when there is one"),
-    }),
-  },
-  remember: {
-    description:
-      `Leave a note in ${OS} brain, signed with your agent's name: something ${O} said about how ${OWNER.they} works or what ${OWNER.they} wants, or a fact about ${OWNER.their} life that came up. Quote ${OWNER.them} where you can. Searchable at once (source note)${PROFILE_ON ? `; each night the curator moves what ${O} said into ${OWNER.their} profile. When something the brain told you is wrong, use correct instead.` : "."}`,
-    input: z.object({
-      text: z.string().min(3).max(1000).describe(`One self-contained statement with absolute dates; quote ${O} where you can`),
-      about: z.string().max(100).optional().describe("A person, project or topic"),
-    }),
-  },
-  correct: {
-    description:
-      `Fix something the brain has wrong: a line of ${OS} profile or brief, a record (a bill, order or appointment read wrongly), a library card, or what it says is going on now. Say what is wrong and what is right, in ${OS} words when ${OWNER.they} said it. Applied within a minute: the next brief carries it and nothing overwrites it later. To undo a profile change from the weekly list, pass its id and say undo.`,
-    input: z.object({
-      text: z.string().min(3).max(2000).describe("What is wrong and what is right"),
-      id: z.string().max(300).optional().describe("What it is about, when known: a record, card, item or profile change id"),
     }),
   },
   private: {

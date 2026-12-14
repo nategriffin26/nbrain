@@ -34,7 +34,7 @@ import { type Reach, reachSql } from "../mcp/types.js";
  *  questions: nothing sent after it (a record by the item it was read from) and no later reply in a conversation; an
  *  event after it only when the search names its own `to`, as an agent asking about next week's events names the week.
  *  It is not a filter the caller chose, and the outside pass keeps it. */
-export interface SearchInput { query: string; person?: string; source?: string[]; reach?: Reach; from?: string; to?: string; asOf?: string; limit?: number; judge?: boolean; trace?: boolean; private?: boolean; exact?: boolean; outside?: boolean; cards?: { kind?: string; status?: string; project?: string } }
+export interface SearchInput { query: string; person?: string; source?: string[]; reach?: Reach; from?: string; to?: string; asOf?: string; limit?: number; judge?: boolean; trace?: boolean; private?: boolean; exact?: boolean; outside?: boolean; cards?: { kind?: string; project?: string } }
 /** `record`: what a record read from the item (type, when, status, ref), which search found it by. `strength`: strong when
  *  the judge says it answers the query, weak when it only shares words or meaning. `folded`: the
  *  look-alikes folded into it (one order's mails, one thread's messages), oldest first, so the sequence that makes one
@@ -449,7 +449,6 @@ export async function search(pool: Pool, input: SearchInput, now = new Date()): 
     if (input.cards) {
       const card = ["card.item_id = i.id"];
       if (input.cards.kind) card.push(`card.kind = ${sql.add(input.cards.kind)}`);
-      if (input.cards.status) card.push(`card.status = ${sql.add(input.cards.status)}`);
       if (input.cards.project) card.push(`EXISTS (SELECT 1 FROM unnest(card.projects) project WHERE strpos(lower(project), lower(${sql.add(input.cards.project)})) > 0)`);
       clauses.push(`EXISTS (SELECT 1 FROM memory.cards card WHERE ${card.join(" AND ")})`);
     }

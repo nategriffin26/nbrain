@@ -1,8 +1,6 @@
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { LIBRARY_TOOLS } from "../library/mcp.js";
 import { freshDatabase, schemaSql } from "../testdb.js";
-import { embedding, fakeModels, restoreFetch } from "../testai.js";
 import { type Agent, type Call, ScopeError } from "./types.js";
 import { privateTarget, WRITE_TOOLS } from "./writes.js";
 
@@ -44,29 +42,30 @@ describe.runIf(!!process.env.TEST_DATABASE_URL)("memory_writer's grants", () => 
     // as the live install had it: memory_writer made a member of memory_reader
     await admin.query("DO $$ BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'memory_writer') THEN CREATE ROLE memory_writer NOLOGIN; END IF; END $$");
     await admin.query("GRANT memory_reader TO memory_writer");
+    // and the grants the retired remember, correct and library_mark tools needed, with the corrections table and card
+    // status columns an install from before them has
+    await admin.query("GRANT INSERT ON memory.items, memory.chunks TO memory_writer");
+    await admin.query("CREATE TABLE memory.corrections (id bigserial primary key, target text, text text not null, by text not null, at timestamptz not null default now())");
+    await admin.query("GRANT INSERT ON memory.corrections TO memory_writer; GRANT USAGE ON SEQUENCE memory.corrections_id_seq TO memory_writer");
+    await admin.query("ALTER TABLE memory.cards ADD COLUMN status text, ADD COLUMN status_note text, ADD COLUMN status_by text, ADD COLUMN status_at timestamptz");
+    await admin.query("GRANT SELECT (id), UPDATE (status, status_note, status_by, status_at, updated_at) ON memory.cards TO memory_writer");
     await admin.query(await schemaSql());
     writer = new pg.Pool({ connectionString: db.url, options: "-c role=memory_writer" });
     reader = new pg.Pool({ connectionString: db.url, options: "-c role=memory_reader" });
-    fakeModels(({ body }) => embedding(body.text!));
   }, 60_000);
-  afterAll(async () => { restoreFetch(); await Promise.all([writer?.end(), reader?.end(), admin?.end()]); });
+  afterAll(async () => { await Promise.all([writer?.end(), reader?.end(), admin?.end()]); });
 
-  it("bug: memory_writer inherited memory_reader and could read every item; it cannot, and every write works on its own grants", async () => {
-    expect((await admin.query("SELECT pg_has_role('memory_writer', 'memory_reader', 'MEMBER') AS member, has_table_privilege('memory_writer', 'memory.items', 'SELECT') AS reads")).rows[0]).toEqual({ member: false, reads: false });
+  it("bug: memory_writer inherited memory_reader and could read every item, and kept the grants remember, correct and library_mark needed; it has none of them, and every write works on its own grants", async () => {
+    expect((await admin.query("SELECT pg_has_role('memory_writer', 'memory_reader', 'MEMBER') AS member, has_table_privilege('memory_writer', 'memory.items', 'SELECT') AS reads, has_table_privilege('memory_writer', 'memory.items', 'INSERT') AS inserts, has_any_column_privilege('memory_writer', 'memory.cards', 'SELECT, UPDATE') AS cards, has_table_privilege('memory_writer', 'memory.corrections', 'INSERT') AS corrects, has_sequence_privilege('memory_writer', 'memory.corrections_id_seq', 'USAGE') AS numbers")).rows[0]).toEqual({ member: false, reads: false, inserts: false, cards: false, corrects: false, numbers: false });
     await expect(writer.query("SELECT count(*) FROM memory.items")).rejects.toThrow(/permission denied/);
+    await expect(writer.query("INSERT INTO memory.items (id, source, kind, body, hash, at, origin) VALUES ('note:w', 'note', 'note', 'x', 'h', now(), 'note')")).rejects.toThrow(/permission denied/);
+    await expect(writer.query("INSERT INTO memory.corrections (text, by) VALUES ('x', 'omp')")).rejects.toThrow(/permission denied/);
 
     const call: Call = { agent: { name: "omp", scopes: ["work", "life", "write"], signer: "omp" }, reader, writer, local: true };
-    const first = await WRITE_TOOLS.remember!.run(call, { text: "Prefers short replies." }) as { kept: boolean; id: string };
-    expect(first.kept).toBe(true);
-    expect(await WRITE_TOOLS.remember!.run(call, { text: "Prefers short replies." })).toMatchObject({ kept: false, id: first.id });
-    expect(await WRITE_TOOLS.private!.run(call, { id: first.id })).toMatchObject({ target: first.id, private: true, changed: true });
-    expect(await WRITE_TOOLS.private!.run(call, { id: first.id, private: false })).toMatchObject({ target: first.id, private: false, changed: true });
-    expect(await WRITE_TOOLS.correct!.run(call, { id: first.id, text: "It was long replies." })).toMatchObject({ kept: true });
-    await admin.query("INSERT INTO memory.cards (id, item_id, kind, what, why, model, hash, at) VALUES ('card:' || $1, $1, 'tool', 'w', 'y', 'm', 'h', now())", [first.id]);
-    await LIBRARY_TOOLS.library_mark!.run(call, { id: `card:${first.id}`, status: "tried", note: "worked" });
-    await expect(LIBRARY_TOOLS.library_mark!.run(call, { id: "card:none", status: "tried", note: "x" })).rejects.toThrow(/No card/);
-    const { rows } = await admin.query("SELECT (SELECT count(*)::int FROM memory.items) AS items, (SELECT count(*)::int FROM memory.private) AS private, (SELECT text FROM memory.corrections) AS correction, (SELECT status FROM memory.cards) AS status");
-    expect(rows[0]).toEqual({ items: 1, private: 0, correction: "It was long replies.", status: "tried" });
+    await admin.query("INSERT INTO memory.items (id, source, kind, body, hash, at, origin) VALUES ('saved:kept', 'saved', 'note', 'Prefers short replies.', 'h', now(), 'event')");
+    expect(await WRITE_TOOLS.private!.run(call, { id: "saved:kept" })).toMatchObject({ target: "saved:kept", private: true, changed: true });
+    expect(await WRITE_TOOLS.private!.run(call, { id: "saved:kept", private: false })).toMatchObject({ target: "saved:kept", private: false, changed: true });
+    expect((await admin.query("SELECT count(*)::int AS private FROM memory.private")).rows[0]).toEqual({ private: 0 });
   }, 60_000);
   it("can unmark a private session without granting the writer access to transcript content", async () => {
     await admin.query(`INSERT INTO memory.sessions(id,root_id,harness,original_path,archive_path,source_fingerprint,source_bytes,scope,prompt_count,part_count)
@@ -117,11 +116,15 @@ describe.runIf(!!process.env.TEST_DATABASE_URL)("memory_writer's grants", () => 
     } finally { await admin.query("DROP TABLE public.messages"); }
   });
 
-  it("bug: a work token could not read back its own notes (note is a life source); a note it keeps is its own part, out of another work token's reach", async () => {
-    const kept = await WRITE_TOOLS.remember!.run({ agent: work, reader, writer, local: true }, { text: "Keeps release notes short." }) as { id: string };
-    const { rows: [item] } = await admin.query<{ source: string; agent: string | null }>("SELECT source, agent FROM memory.items WHERE id = $1", [kept.id]);
-    expect(item).toEqual({ source: "note", agent: "omp" });
-    expect(privateTarget(work, kept.id, { ...item!, thread: null }, false)).toBe(kept.id);
-    expect(() => privateTarget({ name: "scout", scopes: ["work"], signer: "scout" }, kept.id, { ...item!, thread: null }, false)).toThrow(ScopeError);
+  it("bug: a work token could not read back its own notes (note is a life source); a note it kept is its own part, out of another work token's reach", async () => {
+    // as the retired remember tool stored it
+    await admin.query("INSERT INTO memory.items (id, source, kind, body, hash, at, origin, agent) VALUES ('note:kept', 'note', 'note', 'Keeps release notes short.', 'h', now(), 'note', 'omp')");
+    const { rows: [item] } = await admin.query<{ source: string; agent: string | null }>("SELECT source, agent FROM memory.items WHERE id = 'note:kept'");
+    expect(privateTarget(work, "note:kept", { ...item!, thread: null }, false)).toBe("note:kept");
+    expect(() => privateTarget({ name: "scout", scopes: ["work"], signer: "scout" }, "note:kept", { ...item!, thread: null }, false)).toThrow(ScopeError);
+  });
+
+  it("a fresh install still has memory.notes, which Dross's brain screen counts", async () => {
+    expect((await admin.query("SELECT count(*)::int AS notes FROM memory.notes")).rows[0]).toEqual({ notes: 0 });
   });
 });

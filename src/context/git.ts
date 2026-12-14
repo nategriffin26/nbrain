@@ -1,6 +1,6 @@
-// The curated layer ($BRAIN_CONTEXT) is a git repo: every change an agent or the curator makes there is its own commit,
-// signed with who made it, so `git log -p` is the audit trail and any change reverts. Two processes commit here (memory-mcp
-// for skills and styles, ingest for the curator and now.md) on different paths; a commit that meets the other's index lock waits.
+// The curated layer ($BRAIN_CONTEXT) is a git repo: every change an agent makes there (skills and styles, through
+// memory-mcp) is its own commit, signed with who made it, so `git log -p` is the audit trail and any change reverts. A
+// commit that meets another's index lock waits.
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -9,7 +9,7 @@ import { CONTEXT } from "../config.js";
 
 const run = promisify(execFile);
 /** One git command in the context repo; answers its output. */
-export async function git(args: string[], env: NodeJS.ProcessEnv = {}): Promise<string> {
+async function git(args: string[], env: NodeJS.ProcessEnv = {}): Promise<string> {
   try { return (await run("git", ["-C", CONTEXT, ...args], { env: { ...process.env, ...env }, maxBuffer: 64 * 1024 * 1024 })).stdout.trim(); }
   catch (error) { throw new Error(`git ${args[0]}: ${(error as { stderr?: string }).stderr?.trim() || String(error)}`); }
 }
@@ -36,11 +36,4 @@ export async function commit(paths: readonly string[], message: string, author: 
       await sleep(250);
     }
   }
-}
-
-/** The commits that touched `path` since `since` (git date syntax), newest first: "abc1234 2026-10-21 omp: message". */
-export async function history(path: string, since?: string): Promise<string[]> {
-  if (!existsSync(`${CONTEXT}/.git`)) return [];
-  const out = await git(["log", "--format=%h %ad %an: %s", "--date=short", ...(since ? [`--since=${since}`] : []), "--", path]);
-  return out ? out.split("\n") : [];
 }

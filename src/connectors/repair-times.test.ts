@@ -16,11 +16,11 @@ const integration = it.skipIf(!process.env.TEST_DATABASE_URL);
 async function card(pool: pg.Pool, id: string): Promise<void> {
   const { rows: [item] } = await pool.query("SELECT * FROM memory.items WHERE id = $1", [id]);
   await writeItems(pool, [{ ...item, contexts: cardContexts(item, { what: "A retrieval library.", why: "Fits the brain." }), force: true }]);
-  await pool.query("INSERT INTO memory.cards (id, item_id, kind, what, why, model, hash, at, status) SELECT 'card:' || id, id, 'tool', 'A retrieval library.', 'Fits the brain.', 'test', hash, at, 'tried' FROM memory.items WHERE id = $1", [id]);
+  await pool.query("INSERT INTO memory.cards (id, item_id, kind, what, why, model, hash, at) SELECT 'card:' || id, id, 'tool', 'A retrieval library.', 'Fits the brain.', 'test', hash, at FROM memory.items WHERE id = $1", [id]);
 }
 const bookmark = (id: string, at: string, posted: string) =>
   `('x.bookmark', 'x', '${id}', '${at}', '@a', 'Post ${id}', '{"author":"a","posted_at":"${posted}"}')`;
-const library = async (pool: pg.Pool) => (await pool.query(`SELECT i.id, i.at = c.at AS card_dated, c.hash = i.hash AS card, c.status, u.hash = i.hash AS skip,
+const library = async (pool: pg.Pool) => (await pool.query(`SELECT i.id, i.at = c.at AS card_dated, c.hash = i.hash AS card, u.hash = i.hash AS skip,
     (SELECT array_agg(DISTINCT k.context) FROM memory.chunks k WHERE k.item_id = i.id) AS contexts
   FROM memory.items i LEFT JOIN memory.cards c ON c.item_id = i.id LEFT JOIN memory.uncarded u ON u.item_id = i.id WHERE i.source = 'x' ORDER BY i.id`)).rows;
 
@@ -63,11 +63,11 @@ integration("repair-times dates bookmarks by their posts and ends all-day events
       { id: "x:3", at: "2026-03-01T10:00:00.000Z", end: null, found: null, body: "Post 3" },
     ];
     expect(await items()).toEqual(repaired);
-    // the kept post keeps its card (and the owner's mark on it) and its context line; the skipped one stays skipped
+    // the kept post keeps its card and its context line; the skipped one stays skipped
     expect(await library(pool)).toEqual([
-      { id: "x:1", card_dated: true, card: true, status: "tried", skip: null, contexts: ["A retrieval library. Fits the brain."] },
-      { id: "x:2", card_dated: null, card: null, status: null, skip: true, contexts: [""] },
-      { id: "x:3", card_dated: null, card: null, status: null, skip: true, contexts: [""] },
+      { id: "x:1", card_dated: true, card: true, skip: null, contexts: ["A retrieval library. Fits the brain."] },
+      { id: "x:2", card_dated: null, card: null, skip: true, contexts: [""] },
+      { id: "x:3", card_dated: null, card: null, skip: true, contexts: [""] },
     ]);
     expect((await pool.query("SELECT item_id, end_at FROM memory.records WHERE item_id LIKE 'calendar:%' ORDER BY item_id")).rows.map(row => [row.item_id, row.end_at.toISOString()])).toEqual([
       ["calendar:call@3", "2026-12-03T15:30:00.000Z"], ["calendar:fall@2", "2026-11-02T06:00:00.000Z"], ["calendar:trip@1", "2026-12-13T06:00:00.000Z"],
@@ -93,7 +93,7 @@ integration("a run after the indexer rewrote a redated post finishes it: the car
     expect(await pendingCount(pool, ["x"])).toBe(1);
 
     expect(await repairTimes(pool, true)).toMatchObject({ x: { events: 0, items: 1, cards: 1, skips: 0 }, queue: { before: 1, after: 0 } });
-    expect(await library(pool)).toEqual([{ id: "x:1", card_dated: true, card: true, status: "tried", skip: null, contexts: ["A retrieval library. Fits the brain."] }]);
+    expect(await library(pool)).toEqual([{ id: "x:1", card_dated: true, card: true, skip: null, contexts: ["A retrieval library. Fits the brain."] }]);
   } finally { await pool.end(); }
 });
 
