@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { zstdCompressSync } from "node:zlib";
@@ -152,6 +152,31 @@ describe.runIf(!!process.env.TEST_DATABASE_URL)("session projection and retrieva
     expect((await fetchSession(pool, pointer, undefined, work)).text).toContain("A complete archived answer.");
     await expect(fetchSession(pool, "session:root#absent", undefined, work)).rejects.toThrow("No entry");
     for (const page of [-1, 0.5, 1]) await expect(fetchSession(pool, "session:root", page, work)).rejects.toBeInstanceOf(SessionPageError);
+  });
+  it("reads the new head when ingest pruned the version a fetch had just selected", async () => {
+    const named = join(archive, "root.jsonl.zst"), next = join(archive, "root-next.jsonl.zst"), pruned = join(archive, "root-pruned");
+    const raw = [
+      { type: "session", id: "root", cwd: "/synthetic/project", timestamp: "2026-01-01T00:00:00Z" },
+      { type: "message", id: "full", timestamp: "2026-01-03T12:00:00Z", message: { role: "assistant", content: [{ type: "text", text: "A complete archived answer." }] } },
+      { type: "message", id: "more", timestamp: "2026-01-03T12:01:00Z", message: { role: "assistant", content: [{ type: "text", text: "A later answer." }] } },
+    ].map(row => JSON.stringify(row)).join("\n") + "\n";
+    await writeFile(next, zstdCompressSync(Buffer.from(raw)));
+    let raced = false;
+    const racing = { query: async (...args: Parameters<pg.Pool["query"]>) => {
+      const result = await (pool.query as (...each: unknown[]) => Promise<unknown>)(...args);
+      if (!raced) {
+        raced = true;
+        await pool.query("UPDATE memory.sessions SET archive_path=$1 WHERE id='root'", [next]);
+        await rename(named, pruned);
+      }
+      return result;
+    } } as unknown as pg.Pool;
+    try {
+      expect((await fetchSession(racing, "session:root", undefined, work)).text).toContain("A later answer.");
+    } finally {
+      await rename(pruned, named);
+      await pool.query("UPDATE memory.sessions SET archive_path=$1 WHERE id='root'", [named]);
+    }
   });
   it("opens the whole matching receipt even when its header just fits on the preceding page", async () => {
     const ompRoot = join(archive, "page-boundary");

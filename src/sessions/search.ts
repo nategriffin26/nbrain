@@ -4,7 +4,7 @@ import { quoteOf } from "../memory/text.js";
 import { containsTerm } from "../memory/search.js";
 import { readArchivedSession } from "./archive.js";
 import { redactTexts } from "./redact.js";
-import type { SessionHarness, SessionPart } from "./types.js";
+import type { SessionHarness, SessionPart, SessionTranscript } from "./types.js";
 import { clipToolResult } from "./store.js";
 
 export interface SessionAccess { life: boolean }
@@ -175,15 +175,27 @@ export async function fetchSession(pool: Pool, pointer: string, page: number | u
   const match = /^session:([^#]+)(?:#(.+))?$/.exec(pointer);
   if (!match) throw new CallerError("Expected session:<id>#<entry>.");
   const id = match[1]!, entry = match[2];
-  const { rows: [session] } = await pool.query(`WITH ${hiddenTurns}
+  const select = async () => (await pool.query(`WITH ${hiddenTurns}
     SELECT s.archive_path,s.harness,s.original_path,s.title,s.project,s.started,s.ended,s.parent_id,
       ARRAY(SELECT entry FROM hidden WHERE session_id=$1) AS hidden,
       CASE WHEN s.harness='dross' THEN ARRAY(SELECT entry FROM memory.session_parts WHERE session_id=$1) END AS indexed
       FROM memory.sessions s
-    WHERE s.id=$1 AND ${sessionVisible("s")} ${access.life ? "" : "AND s.scope='work'"}`, [id]);
+    WHERE s.id=$1 AND ${sessionVisible("s")} ${access.life ? "" : "AND s.scope='work'"}`, [id])).rows[0];
+  let session = await select();
   if (!session) throw new CallerError("No session is available at that pointer.");
+  let transcript: SessionTranscript;
+  try {
+    transcript = await readArchivedSession(session.archive_path, session.harness, session.original_path);
+  } catch (error) {
+    // Ingest prunes a version once a newer head holds all of its bytes, possibly between the query and this read.
+    if ((error as NodeJS.ErrnoException)?.code !== "ENOENT") throw error;
+    const current = await select();
+    if (!current) throw new CallerError("No session is available at that pointer.");
+    if (current.archive_path === session.archive_path) throw error;
+    session = current;
+    transcript = await readArchivedSession(session.archive_path, session.harness, session.original_path);
+  }
   const indexed = session.indexed && new Set<string>(session.indexed);
-  const transcript = await readArchivedSession(session.archive_path, session.harness, session.original_path);
   const hidden = new Set<string>(session.hidden);
   const parts = transcript.parts.filter(part => (access.life || part.scope === "work") && !hidden.has(part.entry) && (!indexed || indexed.has(part.entry)));
   if (entry && !parts.some(part => part.entry === entry)) throw new CallerError("No entry is available at that pointer.");
