@@ -509,20 +509,29 @@ export async function search(pool: Pool, input: SearchInput, now = new Date()): 
   let order = ranking.order;
 
   const fusedOrder = input.trace ? order.map(each => each.item) : [];
+  const ownerWords = new Set(queryWords(`${OWNER.name} ${OWNER.fullName}`));
+  const contentWords = words.filter(word => !ownerWords.has(word) && !SOURCE_WORDS.some(([pattern]) => pattern.test(word)));
+  const firstWord = input.query.match(/[\p{L}][\p{L}\p{N}'’_.@+-]*/u)?.[0];
+  const knownNames = new Set([ASSISTANT, ...[...(person ?? []), ...named].flatMap(each => [each.name, ...each.aliases])].flatMap(queryWords));
+  const names = new Set(queryWords((input.query.match(/\b(?:\p{Lu}[\p{L}\p{N}'’_.@+-]*|[\p{L}]+\d[\p{L}\p{N}_.-]*)\b/gu) ?? [])
+    .filter(word => word !== firstWord || knownNames.has(queryWords(word)[0] ?? "") || /[a-z][A-Z]|\d|^[A-Z]{2,}$/.test(word)).join(" ")));
+  const temporal = /^(?:sunday|monday|tuesday|wednesday|thursday|friday|saturday|dst|am|pm|central)$/i;
+  const anchors = contentWords.filter(word => names.has(word) && !(date && temporal.test(word)));
+  /** A hit's strength from the judge's `score` when it read the hit, else from the words it holds; `people` are the
+   *  people its search resolved, whose names a hit holds in its who. */
+  const strengthFor = (row: HitRow, talk: Map<string, Line[]>, body: Map<string, string>, people: Person[], score?: number) => {
+    const text = fold(`${row.title} ${row.who} ${row.context} ${body.get(row.item_id) ?? row.text} ${(talk.get(row.item_id) ?? []).map(line => line.body).join(" ")}`);
+    const contains = (word: string) => containsTerm(text, word) || people.some(each => queryWords([each.name, ...each.aliases, each.relationship ?? ""].join(" ")).includes(word) && fold(row.who).includes(fold(each.name)));
+    const covered = anchors.every(contains);
+    const exact = tokens.includes(row.item_id) || (contentWords.length > 0 && contentWords.every(contains));
+    return strengthOf(score, matchesDate(date, row.at, text) || dated.has(row.item_id), exact, covered);
+  };
   const resultsOf = async (): Promise<Result[]> => {
     // the judged head, and room for the texts a conversation already shows
     const details = await hitRows(pool, order.slice(0, Math.max(JUDGE_TOP, limit * 2)).map(each => each.id));
     const head = order.slice(0, JUDGE_TOP).filter(each => details.has(each.id));
     const rows = [...details.values()];
     const [talk, body] = await evidence(pool, rows, rows.flatMap(row => best.get(row.item_id)?.record ?? []), input, includeCodes);
-    const ownerWords = new Set(queryWords(`${OWNER.name} ${OWNER.fullName}`));
-    const contentWords = words.filter(word => !ownerWords.has(word) && !SOURCE_WORDS.some(([pattern]) => pattern.test(word)));
-    const firstWord = input.query.match(/[\p{L}][\p{L}\p{N}'’_.@+-]*/u)?.[0];
-    const knownNames = new Set([ASSISTANT, ...[...(person ?? []), ...named].flatMap(each => [each.name, ...each.aliases])].flatMap(queryWords));
-    const names = new Set(queryWords((input.query.match(/\b(?:\p{Lu}[\p{L}\p{N}'’_.@+-]*|[\p{L}]+\d[\p{L}\p{N}_.-]*)\b/gu) ?? [])
-      .filter(word => word !== firstWord || knownNames.has(queryWords(word)[0] ?? "") || /[a-z][A-Z]|\d|^[A-Z]{2,}$/.test(word)).join(" ")));
-    const temporal = /^(?:sunday|monday|tuesday|wednesday|thursday|friday|saturday|dst|am|pm|central)$/i;
-    const anchors = contentWords.filter(word => names.has(word) && !(date && temporal.test(word)));
     const relevance = new Map<number, number>();
     const scores = input.judge !== false && workersAiSet() && head.length > 1 ? await judge(input.query, head.map(each => {
       const row = details.get(each.id)!;
@@ -540,14 +549,7 @@ export async function search(pool: Pool, input: SearchInput, now = new Date()): 
     const sets = Object.fromEntries(Object.entries(channels).map(([name, list]) => [name, new Set(list.map(each => standsFor.get(each.item)?.item ?? each.item))]));
     // from/to already chose the candidates (by the item's date or its record's), so only the query's own dates rank here
     const shown = order.filter(each => details.has(each.id)).map(each => details.get(each.id)!);
-    const strengths = new Map<number, Result["strength"]>();
-    for (const row of shown) {
-      const text = fold(`${row.title} ${row.who} ${row.context} ${body.get(row.item_id) ?? row.text} ${(talk.get(row.item_id) ?? []).map(line => line.body).join(" ")}`);
-      const contains = (word: string) => containsTerm(text, word) || [...(person ?? []), ...named].some(each => queryWords([each.name, ...each.aliases, each.relationship ?? ""].join(" ")).includes(word) && fold(row.who).includes(fold(each.name)));
-      const covered = anchors.every(contains);
-      const exact = tokens.includes(row.item_id) || (contentWords.length > 0 && contentWords.every(contains));
-      strengths.set(row.id, strengthOf(relevance.get(row.id), matchesDate(date, row.at, text) || dated.has(row.item_id), exact, covered));
-    }
+    const strengths = new Map(shown.map(row => [row.id, strengthFor(row, talk, body, [...(person ?? []), ...named], relevance.get(row.id))]));
     const strong = (row: HitRow) => strengths.get(row.id)!;
     shown.sort((a, b) => Number(strong(b) === "strong") - Number(strong(a) === "strong"));
     const entries = await groupHits(pool, shown, talk, limit, input, includeCodes);
@@ -560,11 +562,14 @@ export async function search(pool: Pool, input: SearchInput, now = new Date()): 
       };
     });
   };
-  const [results, outsideHits] = await Promise.all([resultsOf(), wideRanking ? outsideOf(pool, input, person, wideRanking.order.slice(0, limit).map(each => each.item), async items => {
+  // the unfiltered pass's hits as its own search would show them, without the judge: those holding every word first
+  const [results, outsideHits] = await Promise.all([resultsOf(), wideRanking ? outsideOf(pool, input, person, wideRanking.order.slice(0, Math.max(JUDGE_TOP, limit * 2)).map(each => each.item), async items => {
     const chunks = wideRanking.order.filter(each => items.includes(each.item)).map(each => each.id);
     const found = await hitRows(pool, chunks);
     const rows = chunks.flatMap(id => found.get(id) ?? []);
     const [talk, body] = await evidence(pool, rows, [], input, includeCodes);
+    const strong = new Set(rows.filter(row => strengthFor(row, talk, body, namedAll) === "strong").map(row => row.id));
+    rows.sort((a, b) => Number(strong.has(b.id)) - Number(strong.has(a.id)));
     return renderHits(pool, await groupHits(pool, rows, talk, OUTSIDE, input, includeCodes), words, row => ({ text: body.get(row.item_id) ?? row.text, strength: "weak", why: "" }));
   }) : []]);
   return {
