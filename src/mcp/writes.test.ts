@@ -81,6 +81,15 @@ describe.runIf(!!process.env.TEST_DATABASE_URL)("memory_writer's grants", () => 
     expect(await WRITE_TOOLS.private!.run(call, { id: "session:scope-work", private: false })).toMatchObject({ private: false, changed: true });
     expect((await reader.query("SELECT id FROM memory.sessions WHERE id='scope-work'")).rows).toEqual([{ id: "scope-work" }]);
   });
+  it("bug: thread: true on a day of Dross tool calls hid only that day; it hides the whole conversation, and the day alone without the flag", async () => {
+    await admin.query(`INSERT INTO memory.sessions(id,root_id,parent_id,harness,original_path,archive_path,source_fingerprint,source_bytes,scope,prompt_count,part_count)
+      VALUES ('dr:th@2026-12-01','dr:th@2026-12-01','dr:th','dross','/synthetic/day','/synthetic/day.zst','test',0,'life',0,0)`);
+    const call: Call = { agent: life, reader, writer, local: true };
+    try {
+      expect(await WRITE_TOOLS.private!.run(call, { id: "session:dr:th@2026-12-01", thread: true })).toMatchObject({ target: "session:dr:th", private: true });
+      expect(await WRITE_TOOLS.private!.run(call, { id: "session:dr:th@2026-12-01" })).toMatchObject({ target: "session:dr:th@2026-12-01", private: true });
+    } finally { await admin.query("DELETE FROM memory.private; DELETE FROM memory.sessions WHERE id='dr:th@2026-12-01'"); }
+  });
   it("keeps a private run or message marked before indexing without granting direct access to chat tables", async () => {
     await admin.query(`CREATE TABLE public.messages (id text, "threadId" text,"runId" text);
       INSERT INTO public.messages VALUES ('ask','th','r'), ('response','th','r'), ('neighbor','th','ok')`);

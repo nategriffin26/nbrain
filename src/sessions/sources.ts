@@ -57,6 +57,18 @@ function isBinaryBlock(value: unknown): boolean {
 const json = (value: unknown): string => typeof value === "string" ? value
   : JSON.stringify(value ?? null, (_key, part: unknown) => isBinaryBlock(part) ? undefined : part) ?? "";
 const digest = (value: string): string => createHash("sha256").update(value).digest("hex");
+// Image and document bytes carried as text inside a value (a PNG in a JSON field, a data URL), found by the file's own
+// signature so that long words and identifiers stay.
+const EMBEDDED_BINARY = /(?:data:[\w.+-]+\/[\w.+-]+;base64,)?(?:iVBORw0KGgo|\/9j\/|R0lGOD|JVBERi0|UklGR|AAAA[A-Za-z0-9+/]{2}ZnR5c)[A-Za-z0-9+/]{100,}={0,2}|data:[\w.+-]+\/[\w.+-]+;base64,[A-Za-z0-9+/]{100,}={0,2}/g;
+
+/** The record ids a result names (`"id": "…"` at any depth). */
+function cited(value: string): string[] {
+  const ids = new Set<string>();
+  for (const [, literal] of value.matchAll(/"id"\s*:\s*("(?:[^"\\]|\\.)*")/g)) {
+    try { ids.add(String(JSON.parse(literal!))); } catch { /* Not a string literal after all. */ }
+  }
+  return [...ids].filter(Boolean);
+}
 
 function iso(value: unknown): string | null {
   if (value == null || value === "") return null;
@@ -132,13 +144,14 @@ export function parseSession(raw: Buffer, harness: SessionHarness, originalPath:
   const calls = new Map<string, { name: string | null; scope: SessionScope }>();
   const persistentLife = new Set<string>();
   const usedEntries = new Set<string>();
-  function add(entry: string, at: unknown, role: string, kind: SessionPartKind, body: string, tool: string | null = null, scope: SessionScope = result.scope): void {
+  function add(entry: string, at: unknown, role: string, kind: SessionPartKind, body: string, tool: string | null = null, scope: SessionScope = result.scope, cites?: string[]): void {
+    if (kind === "tool_call" || kind === "tool_result") body = body.replace(EMBEDDED_BINARY, bytes => `[binary, ${bytes.length} characters]`);
     if (!body.trim()) return;
     let unique = entry;
     let suffix = 1;
     while (usedEntries.has(unique)) unique = `${entry}:${suffix++}`;
     usedEntries.add(unique);
-    result.parts.push({ entry: unique, ordinal: result.parts.length, at: iso(at), role, kind, tool, scope, text: body });
+    result.parts.push({ entry: unique, ordinal: result.parts.length, at: iso(at), role, kind, tool, scope, text: body, ...(cites ? { cites } : {}) });
   }
   function call(entry: string, at: unknown, id: unknown, name: unknown, input: unknown): void {
     const tool = string(name);
@@ -282,6 +295,10 @@ export function parseSession(raw: Buffer, harness: SessionHarness, originalPath:
         result.parentId = `dr:${trace.thread}`;
         result.project = string(trace.botId);
         result.chatRuns = Object.create(null);
+        // A copy of the owner's record in a result would outlive a private mark on the original. nbrain's reading tools,
+        // called directly (brain_*) or through a connector (`<connector>:<tool>`), keep only the ids they returned, and
+        // the part is hidden while any of them is; the chat's history and life apps keep nothing but their size.
+        const copies = new Map<string, "ids" | "none">();
         for (const r of rows) {
           const a = row(r.row), key = String(a.key ?? "");
           // db: admissions repeat the thread's own messages, which the thread session already holds.
@@ -295,11 +312,20 @@ export function parseSession(raw: Buffer, harness: SessionHarness, originalPath:
             let parsed: unknown = input;
             try { parsed = JSON.parse(input); } catch { /* Arguments that are not JSON stay as written. */ }
             call(entry, at, id, name, parsed);
+            const connected = name === "connectors_execute_tool" ? String(row(parsed).id ?? "").split(/:|__/).at(-1)! : "";
+            if (name.startsWith("brain_") || /^(?:brief|search|sessions|session_search|fetch|citations|changes|sql|person|library)$/.test(connected)) copies.set(id, "ids");
+            else if (/(?:^|:)(?:search_history|read_history|thread_zoom)$/.test(name) || toolScope(name, parsed) === "life") copies.set(id, "none");
           } else if (a.kind === "echo") {
             // An MCP result carries its text in content blocks; structuredContent repeats it.
             let value: unknown = body;
             try { const content = row(JSON.parse(body)).content; if (Array.isArray(content)) value = content; } catch { /* Plain text. */ }
-            output(entry, at, id, null, value);
+            const copy = copies.get(id), tool = calls.get(id)?.name ?? null;
+            if (copy === "ids") {
+              const ids = cited(Array.isArray(value) ? text(value) : body);
+              add(entry, at, "toolResult", "tool_result", ids.length ? `Ids returned: ${ids.join(" ")}` : "No ids returned", tool, result.scope,
+                [...new Set(ids.flatMap(each => each.includes("#") ? [each, each.slice(0, each.indexOf("#"))] : [each]))]);
+            } else if (copy === "none") add(entry, at, "toolResult", "tool_result", `Not kept: ${Buffer.byteLength(body)} bytes copied from the owner's record`, tool);
+            else output(entry, at, id, null, value);
           }
         }
         break;

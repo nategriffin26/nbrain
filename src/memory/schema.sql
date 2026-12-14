@@ -327,6 +327,8 @@ create index if not exists session_parts_words on memory.session_parts using par
 );
 create index if not exists session_parts_exact on memory.session_parts using gin (text gin_trgm_ops);
 create index if not exists session_parts_by_message on memory.session_parts (split_part(entry,':',1)) where session_id like 'dr:%';
+alter table memory.session_parts add column if not exists cites text[];
+create index if not exists session_parts_cites on memory.session_parts using gin (cites) where cites is not null;
 
 -- Reprojection can remove a message or reassign its run. Never drop a prior association.
 create or replace function memory.merge_chat_runs(previous jsonb, incoming jsonb)
@@ -495,6 +497,18 @@ language sql stable security definer set search_path = pg_catalog, pg_temp as $$
 	-- A thread's entries start with their message id, a tool trace's with its run id.
 	select p.id,p.session_id,p.entry from memory.hidden_chat() h
 	join memory.session_parts p on split_part(p.entry,':',1)=coalesce(h.message_id,h.run_id) and p.session_id like 'dr:%'
+	union all
+	-- A tool result that names record items in place of copying them is hidden while any of them is.
+	select p.id,p.session_id,p.entry from memory.session_parts p
+	where p.cites is not null and p.cites && array(
+		select target from memory.private
+		union all select memory.chat_aliases(false)
+		union all select i.id from memory.private v join memory.items i
+			on i.source=split_part(v.target,':',2) and i.thread=substring(v.target from '^thread:[^:]+:(.+)$')
+		union all select i.id from memory.private v join memory.items i
+			on i.source='chat' and i.thread=substring(v.target from '^session:dr:(.+)$')
+		union all select i.id from memory.private v join memory.items i
+			on i.source='omp' and i.thread=substring(v.target from '^session:(.+)$'))
 $$;
 revoke execute on function memory.hidden_session_parts() from public;
 

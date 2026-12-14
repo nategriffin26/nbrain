@@ -90,7 +90,9 @@ async function targetOf(call: Call, id: string, thread: boolean): Promise<string
     if (!session || (!personal && (session.scope === "life" || !has(call.agent, "work")))) {
       throw new ScopeError("No session is available at that pointer.");
     }
-    return id;
+    // A day of a Dross thread's tool calls (dr:<thread>@<day>) is part of that thread; its whole conversation is the thread.
+    const day = session.harness === "dross" ? /^dr:([^@]+)@/.exec(session.id) : null;
+    return thread && day ? `session:dr:${day[1]}` : id;
   }
   id = id.replace(/#\d+$/, "");
   const { rows: [item] } = await call.reader.query<{ source: string; thread: string | null; agent: string | null }>("SELECT source, thread, agent FROM memory.items WHERE id = $1", [id]);

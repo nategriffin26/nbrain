@@ -417,12 +417,42 @@ describe("Dross tool traces", () => {
     expect(day.parts.map(p => [p.entry, p.kind, p.tool, p.text])).toEqual([
       ["r1:a1:1:input", "brief", null, "Run routine check"],
       ["r1:a1:2:tool:tu1", "tool_call", "brain_search", 'brain_search {"query":"lease renewal","limit":10}'],
-      ["r1:a1:3:tu1", "tool_result", "brain_search", '{"results":[{"id":"gmail:1"}]}'],
+      ["r1:a1:3:tu1", "tool_result", "brain_search", "Ids returned: gmail:1"],
       ["r1:a1:4:tool:tu2", "tool_call", "shell", "shell not json"],
       ["r1:a1:5:tu2", "tool_result", "shell", '{"stdout":"ok","code":0}'],
       ["r1:a1:6:text:0", "answer", null, "NO_RESPONSE"],
     ]);
+    expect(day.parts.find(p => p.entry === "r1:a1:3:tu1")!.cites).toEqual(["gmail:1"]);
     expect(parseSession(found[1]!.raw, "dross", found[1]!.source.originalPath)!.parts.map(p => p.text)).toEqual(['brain_fetch {"id":"gmail:1"}']);
+  });
+
+  it("bug: a private text's copy survived in another run's result; record copies keep only their ids or size, embedded images their length", () => {
+    const admission = (key: string, kind: string, text: string) => ({ type: "admission", row: { key, kind, text, date: "2026-10-01T10:00:00.000Z" } });
+    const copied = "Copied private words";
+    const png = `iVBORw0KGgo${"A".repeat(4000)}==`;
+    const day = parseSession(raw(
+      { type: "trace", row: { thread: "th", day: "2026-10-01" } },
+      admission("run:r1:1:tool:t1", "tool", 'brain_search {"query":"private words"}'),
+      admission("run:r1:2:t1", "echo", JSON.stringify({ content: [{ type: "text", text: JSON.stringify({ results: [{ id: "imessage:5", chunk: "imessage:5#0", quote: copied, folded: [{ id: "imessage:6#1" }] }] }) }] })),
+      admission("run:r1:3:tool:t2", "tool", 'connectors_execute_tool {"tool":"apple-messages.get_history","input":{"chat_id":7}}'),
+      admission("run:r1:4:t2", "echo", JSON.stringify({ messages: [{ id: 5, text: copied }] })),
+      admission("run:r1:5:tool:t3", "tool", 'search_history {"query":"private words"}'),
+      admission("run:r1:6:t3", "echo", copied),
+      admission("run:r1:7:tool:t4", "tool", 'shell {"command":"screenshot"}'),
+      admission("run:r1:8:t4", "echo", JSON.stringify({ stdout: `saved ${png} done` })),
+      admission("run:r1:9:tool:t5", "tool", 'connectors_execute_tool {"id":"conn1:changes","arguments":{"since":"2026-09-30"}}'),
+      admission("run:r1:10:t5", "echo", JSON.stringify({ content: [{ type: "text", text: JSON.stringify({ items: [{ id: "gmail:7", text: copied }] }) }] })),
+    ), "dross", "/optmem/th/admissions.jsonl#2026-10-01")!;
+    const results = day.parts.filter(p => p.kind === "tool_result");
+    expect(results.map(p => [p.tool, p.text])).toEqual([
+      ["brain_search", "Ids returned: imessage:5 imessage:6#1"],
+      ["connectors_execute_tool", "Not kept: 53 bytes copied from the owner's record"],
+      ["search_history", "Not kept: 20 bytes copied from the owner's record"],
+      ["shell", `{"stdout":"saved [binary, ${png.length} characters] done"}`],
+      ["connectors_execute_tool", "Ids returned: gmail:7"],
+    ]);
+    expect(results[0]!.cites).toEqual(["imessage:5", "imessage:6#1", "imessage:6"]);
+    expect(JSON.stringify(day.parts)).not.toContain(copied);
   });
 
   it("grows a day's export by appending, so each version prefixes the next, and waits for an incomplete line", async () => {

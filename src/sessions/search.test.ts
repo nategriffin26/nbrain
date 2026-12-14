@@ -25,6 +25,15 @@ it("clips tool output to 2 KB without losing its final diagnostic", () => {
   expect(result).toMatch(/FINAL_DIAGNOSTIC$/);
   expect(result).not.toContain("\ufffd");
 });
+it("bug: opening a neighbouring entry showed a one-line result past its 2 KB clip; every result shows only what was indexed", () => {
+  const result = `{"rows":"${"a".repeat(3000)}MIDDLE_MARKER${"b".repeat(3000)}"}`;
+  const parts = [part("call", "bash {}", { kind: "tool_call", role: "assistant" }), part("result", result, { kind: "tool_result", role: "toolResult" }), part("next", "Done", { kind: "answer", role: "assistant" })];
+  for (const expanded of [undefined, "call", "result", "next"]) {
+    const text = sessionPages(parts, expanded).map(page => page.text).join("");
+    expect(text).not.toContain("MIDDLE_MARKER");
+    expect(text).toContain(clipToolResult(result).split("\n", 1)[0]);
+  }
+});
 
 describe.runIf(!!process.env.TEST_DATABASE_URL)("session projection and retrieval", () => {
   let pool: pg.Pool, reader: pg.Pool;

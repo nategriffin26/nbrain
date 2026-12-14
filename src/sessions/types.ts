@@ -12,6 +12,8 @@ export interface SessionPart {
   tool: string | null;
   scope: SessionScope;
   text: string;
+  /** Record ids a tool result names in place of copying them; the part is hidden while any of them is. */
+  cites?: string[];
 }
 
 export interface SessionTranscript {

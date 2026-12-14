@@ -149,7 +149,7 @@ export const MCP_TOOLS = {
   },
   private: {
     description:
-      `Keep an item, its thread (thread: true), or a session (session:<id>) out of results. Use it when ${O} says something is private. A Dross receipt (session:dr:<thread>#<message>) hides the message and its runs. A private session is hidden from listing, search, fetch and SQL, with no private-read override. Other private items can be found when explicitly requested. private: false undoes the mark.`,
+      `Keep an item, its thread (thread: true), or a session (session:<id>) out of results. Use it when ${O} says something is private. A Dross receipt (session:dr:<thread>#<message>) hides the message and its runs; a tool call's receipt (session:dr:<thread>@<day>#<run>:…) hides its run. A day of Dross tool calls (session:dr:<thread>@<day>) hides that day; with thread: true, the whole conversation. A private session is hidden from listing, search, fetch and SQL, with no private-read override. Other private items can be found when explicitly requested. private: false undoes the mark.`,
     input: z.object({
       id: z.string().describe("An item or session id from search, sessions or fetch"),
       thread: z.boolean().optional().describe("The whole conversation or mail thread the item is in"),
