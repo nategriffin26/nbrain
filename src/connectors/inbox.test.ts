@@ -5,6 +5,7 @@ import { read, search } from "../memory/search.js";
 import { embedding, fakeModels, restoreFetch } from "../testai.js";
 import { freshDatabase } from "../testdb.js";
 import { executorProgram } from "./executor.js";
+import { htmlText } from "./common.js";
 import { pollGmail } from "./gmail.js";
 import { pollMessages } from "./messages.js";
 
@@ -126,6 +127,45 @@ integration("Gmail keeps the ends of long text and HTML parts across Executor re
     expect(result.rows[0].body.endsWith(cases[0]!.text)).toBe(true);
     expect(result.rows[1].body.split("\n\n").at(-1)).toBe("Final room number");
   } finally { await pool.end(); }
+});
+
+integration("Gmail stores the part that carries the mail, not a preheader stub or HTML sent as plain text", async () => {
+  const { pool } = await freshDatabase("parts");
+  try {
+    await cursorOk(pool, "gmail", "100");
+    const base64 = (text: string) => Buffer.from(text).toString("base64url");
+    const style = `<style>${".mj-column-per-100{width:100%}".repeat(2_000)}</style>`;
+    const mails: Record<string, [plain: string, html: string]> = {
+      // A budgeting app's alert: the plain part is the greeting alone; the transaction, after a long style sheet, is only in the HTML.
+      review: ["Hi Alex,\r\n\r\nYou have 1 transaction that needs to be reviewed.\r\n\r\nThe Team\r\nsupport@example.com\r\n",
+        `<!DOCTYPE html><html><head>${style}</head><body><p>Hi Alex,</p><p>You have 1 transaction that needs to be reviewed.</p><table><tr><td>Corner Coffee Roasters</td><td>Uncategorized</td><td>April 11</td><td>$23.40</td></tr></table><p>The Team</p></body></html>`],
+      // A broker's notice whose text/plain part is the HTML source.
+      statement: [`<!doctype html><html><head>${style}</head><body><p>Your account statements are ready.</p></body></html>`,
+        `<!doctype html><html><head>${style}</head><body><p>Your account statements are ready.</p></body></html>`],
+      // A receipt whose plain part is whole keeps it, links included.
+      receipt: ["Receipt from Example Labs $10.00 Paid September 14, 2026\r\nDownload receipt (https://pay.example.com/r/1)\r\nThanks for your business.",
+        "<html><body><p>Receipt from Example Labs</p><p>$10.00</p><p>Paid September 14, 2026</p><p><a href=\"https://pay.example.com/r/1\">Download receipt</a></p><p>Thanks for your business.</p></body></html>"],
+    };
+    inbox<{ path: { id: string } }>((_, tool, input) => {
+      if (tool === "users.history.list") return { historyId: "200", history: [{ messagesAdded: Object.keys(mails).map(id => ({ message: { id } })) }] };
+      const { id } = input.path;
+      const [plain, html] = mails[id]!;
+      return { id, threadId: id, internalDate: String(Date.parse(time(1))), payload: { mimeType: "multipart/alternative", parts: [
+        { mimeType: "text/plain", body: { data: base64(plain) } }, { mimeType: "text/html", body: { data: base64(html) } },
+      ] } };
+    });
+    await pollGmail(pool);
+    await indexEvents(pool);
+    const text = async (id: string) => (await read(pool, `gmail:${id}`)).text;
+    expect(await text("review")).toMatch(/Corner Coffee Roasters\s+Uncategorized\s+April 11\s+\$23\.40/);
+    expect(await text("statement")).toContain("Your account statements are ready.");
+    expect(await text("statement")).not.toMatch(/doctype|mj-column/);
+    expect(await text("receipt")).toContain("Download receipt (https://pay.example.com/r/1)");
+  } finally { await pool.end(); }
+});
+
+it("reads a price set with superscript cents as dollars and cents, and a footnote as a footnote", () => {
+  expect(htmlText("<p>Quantity: 1 <sup>$</sup>27<sup>49</sup></p><p>Earn 3x points<sup>12</sup></p>")).toBe("Quantity: 1 $27.49\nEarn 3x points12");
 });
 
 integration("a text attachment does not replace an HTML message in its declared encoding", async () => {

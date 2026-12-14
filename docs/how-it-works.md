@@ -10,7 +10,7 @@ Connectors run only when named in `CONNECTORS`. Each keeps its position in `brai
 
 | Connector | Reads | Every |
 |---|---|---|
-| `gmail` | New mail through the `gmail` app in [Executor](https://executor.sh), skipping drafts and spam | 1 min |
+| `gmail` | New mail through the `gmail` app in [Executor](https://executor.sh), skipping drafts and spam. A mail's text is its plain part, unless that part holds HTML or the HTML part's text has twice its words or a money figure it lacks | 1 min |
 | `imessage` | Messages through Executor's `apple-messages` app; once an hour the last 48 hours again, so later reactions and edits land | 1 min |
 | `calendar` | Executor's `apple-calendar` app, a week back to 30 days ahead, read whole; a missing upcoming event is marked deleted | 5 min |
 | `x` | New bookmarks through `xurl`, stopping at the first one already known; the first run only records where the bookmarks are | 06:45 and 17:45 |
