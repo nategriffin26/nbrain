@@ -315,8 +315,14 @@ describe.runIf(!!process.env.TEST_DATABASE_URL)("literal search and folded histo
       ('x:found-in','x','post','2025-12-01T12:00:00Z','Lantern glaze post','Lantern glaze post','{"bookmark_found_at":"2026-01-10T15:00:00Z"}','fixture','event'),
       ('x:found-before','x','post','2025-12-01T13:00:00Z','Lantern glaze thread','Lantern glaze thread','{"bookmark_found_at":"2026-01-02T15:00:00Z"}','fixture','event')`);
     try {
-      expect((await search(pool, { query: "lantern glaze", exact: true, source: ["x"], from: "2026-01-09", to: "2026-01-12" })).results.map(hit => hit.id)).toEqual(["x:found-in"]);
+      const window = { source: ["x"], from: "2026-01-09", to: "2026-01-12" };
+      const found = await search(pool, { query: "lantern glaze", exact: true, ...window, outside: true });
+      expect(found.results.map(hit => hit.id)).toEqual(["x:found-in"]);
+      // the outside pass agrees: a bookmark found in the window is no filter's loss, one found before it fails `from`
+      expect(found.outside_filters?.map(({ id, excluded_by }) => ({ id, excluded_by }))).toEqual([{ id: "x:found-before", excluded_by: ["from"] }]);
       expect((await search(pool, { query: "lantern glaze", exact: true, source: ["x"], to: "2025-12-02" })).results.map(hit => hit.id)).toEqual(["x:found-before", "x:found-in"]);
+      // a replay as of a moment sees only the bookmarks made by then
+      expect((await search(pool, { query: "lantern glaze", exact: true, asOf: "2026-01-05T00:00:00Z" })).results.map(hit => hit.id)).toEqual(["x:found-before"]);
     } finally {
       await pool.query("DELETE FROM memory.items WHERE id IN ('x:found-in','x:found-before')");
     }

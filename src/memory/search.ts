@@ -200,10 +200,16 @@ function datingRecord(alias: string, privateItems = false): string {
   return `${alias}.superseded_by IS NULL${privateItems ? "" : ` AND ${alias}.id NOT IN (SELECT v.target FROM memory.private v)`}`;
 }
 
-/** What existed at `asOf` (see SearchInput): an item by when it was sent, a record by the item it was read from, and any
- *  calendar event when `events` (the search named its own `to`). */
+/** When the owner bookmarked an X post (null for anything else): its item is dated by the post, so date windows, the
+ *  filters an outside hit failed and the eval's cutoff read this too. */
+function bookmarkFound(alias: string): string {
+  return `(CASE WHEN ${alias}.source = 'x' THEN (${alias}.meta->>'bookmark_found_at')::timestamptz END)`;
+}
+
+/** What existed at `asOf` (see SearchInput): an item by when it was sent (a bookmark once it was also bookmarked), a
+ *  record by the item it was read from, and any calendar event when `events` (the search named its own `to`). */
 function asOfSql(alias: string, at: string, events: boolean): string {
-  return `(${alias}.source NOT IN ('record', 'calendar') AND ${alias}.at <= ${at}
+  return `(${alias}.source NOT IN ('record', 'calendar') AND ${alias}.at <= ${at} AND coalesce(${bookmarkFound(alias)} <= ${at}, true)
     OR ${alias}.source = 'calendar' AND ${events ? "true" : `${alias}.at <= ${at}`}
     OR ${alias}.source = 'record' AND EXISTS (SELECT 1 FROM memory.records r JOIN memory.items s ON s.id = r.item_id WHERE r.id = ${alias}.id AND s.at <= ${at}))`;
 }
@@ -226,7 +232,7 @@ async function windowDated(pool: Pool, ranges: readonly (readonly [Date | undefi
   const { rows } = await pool.query<{ id: string }>(`SELECT DISTINCT unnest(ARRAY[r.id, r.item_id]) AS id FROM memory.records r
     WHERE (${[...within("r.due_at"), ...within("r.start_at")].join(" OR ")}) AND ${datingRecord("r", privateItems)}
     UNION SELECT i.id FROM memory.items i
-    WHERE i.source = 'x' AND i.meta ? 'bookmark_found_at' AND (${within("(i.meta->>'bookmark_found_at')::timestamptz").join(" OR ")})`, sql.params);
+    WHERE i.source = 'x' AND i.meta ? 'bookmark_found_at' AND (${within(bookmarkFound("i")).join(" OR ")})`, sql.params);
   return rows.map(row => row.id);
 }
 
@@ -391,7 +397,7 @@ async function excludedBy(pool: Pool, input: SearchInput, person: Person[] | und
     `SELECT i.id, coalesce(${person ? personSql("i", person, value => sql.add(value)) : "true"}, false) AS person,
        coalesce(${input.source?.length ? `i.source = ANY(${sql.add(input.source)})` : "true"}, false) AS source,
        ${dated(from && `d >= ${from}`)} AS after, ${dated(to && `d < ${to}`)} AS before, ${dated(from && `d >= ${from}`, to && `d < ${to}`)} AS inside
-     FROM memory.items i CROSS JOIN LATERAL (SELECT ARRAY[i.at] || ARRAY(SELECT d FROM memory.records r CROSS JOIN LATERAL unnest(ARRAY[r.due_at, r.start_at]) d
+     FROM memory.items i CROSS JOIN LATERAL (SELECT ARRAY[i.at, ${bookmarkFound("i")}] || ARRAY(SELECT d FROM memory.records r CROSS JOIN LATERAL unnest(ARRAY[r.due_at, r.start_at]) d
        WHERE (r.id = i.id OR r.item_id = i.id) AND d IS NOT NULL AND ${datingRecord("r", input.private)}) AS dates) x
      WHERE i.id = ANY(${items})`, sql.params);
   return new Map(rows.map(row => {
@@ -435,10 +441,13 @@ export async function search(pool: Pool, input: SearchInput, now = new Date()): 
   const includeCodes = asksForCode(input.query);
   const from = input.from ? bound(input.from, false) : undefined;
   const to = input.to ? bound(input.to, true) : undefined;
-  const [person, unseen, windowed] = await Promise.all([
+  const date = input.exact ? undefined : dateMention(input.query, now);
+  const [person, unseen, windowed, dated] = await Promise.all([
     input.person?.trim() ? resolvePerson(pool, input.person) : undefined,
     unseenIds(pool, input.private),
     from || to ? windowDated(pool, [[from, to]], input.private) : [],
+    // a bill due or an appointment in the days the query names is dated in them, as from/to read it
+    date ? windowDated(pool, date.ranges, input.private).then(ids => new Set(ids)) : new Set<string>(),
   ]);
   const shows: Shows = { codes: includeCodes, unseen };
   const resolved = person ? { person: person.map(({ id, name, close }) => ({ id, name, ...(close ? { close } : {}) })) } : {};
@@ -479,9 +488,6 @@ export async function search(pool: Pool, input: SearchInput, now = new Date()): 
       ...(input.trace ? { trace: { channels: { exact: ids }, fused: ids, shown: shownItems(entries) } } : {}) };
   }
 
-  const date = dateMention(input.query, now);
-  // a bill due or an appointment in the days the query names is dated in them, as from/to read it
-  const dated = new Set(date ? await windowDated(pool, date.ranges, input.private) : []);
   const queryTerms = queryWords(input.query);
   const words = date ? queryWords(date.spans.reduce((rest, span) => rest.replace(span, " "), input.query)) : queryTerms;
   // the unfiltered pass looks for the people and sources the query names, as a search without filters does
