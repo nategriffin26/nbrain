@@ -107,8 +107,9 @@ it.runIf(!!process.env.TEST_DATABASE_URL)("omits replaced and correction-retract
 
 describe.runIf(!!process.env.TEST_DATABASE_URL)("literal search and folded history", () => {
   let pool: pg.Pool;
+  let url: string;
   beforeAll(async () => {
-    ({ pool } = await freshDatabase("exact"));
+    ({ pool, url } = await freshDatabase("exact"));
     const items = [
       ["literal", "note", "2026-01-02T12:00:00Z", "", "The rate is 50%_off [a+b].\\done", null],
       ["wildcard", "note", "2026-01-03T12:00:00Z", "", "The rate is 500Xoff aaabXdone", null],
@@ -196,22 +197,90 @@ describe.runIf(!!process.env.TEST_DATABASE_URL)("literal search and folded histo
     }
   });
 
+  it("bug: a phone number's last four digits read as a request for verification codes, so a lookup by number showed them", async () => {
+    await pool.query(`INSERT INTO memory.items(id,source,kind,at,title,body,thread,sender,recipients,hash,origin) VALUES
+      ('text:hello','imessage','message','2026-01-06T12:00:00Z','','see you at noon','phone','5550104477','["5550104477"]','fixture','event'),
+      ('text:code','imessage','message','2026-01-06T13:00:00Z','','Your login code is 482913','codes','5550104477','["5550104477"]','fixture','event');
+      INSERT INTO memory.chunks(item_id,part,start_at,end_at,heading,people,context,text,embed_hash,embedding)
+      SELECT id,0,0,length(body),title,'','',body,'fixture',array_fill(0.01::real,ARRAY[1024])::halfvec FROM memory.items WHERE id IN ('text:hello','text:code')`);
+    fakeModels(vectors);
+    try {
+      for (const query of ["555-010-4477", "+1 (555) 010-4477", "(555) 010-4477"]) {
+        expect((await search(pool, { query, exact: true })).results.map(hit => hit.id)).toEqual(["text:hello"]);
+        expect((await search(pool, { query, exact: true, source: ["saved"], outside: true })).outside_filters?.map(hit => hit.id)).toEqual(["text:hello"]);
+        expect((await search(pool, { query, judge: false, limit: 30 })).results.map(hit => hit.id)).not.toContain("text:code");
+      }
+      // asking for the code still finds it
+      expect((await search(pool, { query: "login code", exact: true })).results.map(hit => hit.id)).toEqual(["text:code"]);
+      expect((await search(pool, { query: "482913", exact: true })).results.map(hit => hit.id)).toEqual(["text:code"]);
+    } finally {
+      restoreFetch();
+      await pool.query("DELETE FROM memory.items WHERE id IN ('text:hello','text:code')");
+    }
+  });
+
+  it("bug: a record search found brought back the item it was read from, even an item search may not show", async () => {
+    // a record read from a verification text: the record is no code, but it stands for the text
+    await pool.query(`INSERT INTO memory.items(id,source,kind,at,title,body,thread,sender,meta,hash,origin) VALUES
+      ('text:login','imessage','message','2026-01-06T13:00:00Z','','Your login code is 482913','codes','5550104477','{}','fixture','event'),
+      ('r-login','record','record','2026-01-06T13:00:00Z','Saffron portal login','Saffron portal login','',null,'{"item":"text:login"}','fixture','event');
+      INSERT INTO memory.chunks(item_id,part,start_at,end_at,heading,people,context,text,embed_hash,embedding)
+      SELECT id,0,0,length(body),title,'','',body,'fixture',array_fill(0.01::real,ARRAY[1024])::halfvec FROM memory.items WHERE id IN ('text:login','r-login')`);
+    fakeModels(vectors);
+    try {
+      const found = await search(pool, { query: "saffron portal", judge: false, limit: 30 });
+      expect(found.results.map(hit => hit.id)).not.toContain("text:login");
+      expect(found.results.map(hit => hit.id)).not.toContain("r-login");
+      const outside = await search(pool, { query: "saffron portal", source: ["saved"], judge: false, outside: true });
+      expect(outside.outside_filters?.map(hit => hit.id) ?? []).not.toContain("text:login");
+      // asked for, the code comes back by its record
+      expect((await search(pool, { query: "saffron portal login code", judge: false, limit: 30 })).results.map(hit => hit.id)).toContain("text:login");
+    } finally {
+      restoreFetch();
+      await pool.query("DELETE FROM memory.items WHERE id IN ('text:login','r-login')");
+    }
+  });
+
+  it("bug: exact search matched the punctuation between recipients, and a reader's row security kept it off the handle index", async () => {
+    await pool.query(`INSERT INTO memory.items(id,source,kind,at,title,body,sender,recipients,meta,hash,origin) VALUES
+      ('mail:pair','gmail','message','2026-01-06T12:00:00Z','Plans','A short note.','owner@example.com','["a@example.net", "Bo \\"B\\" <b@example.net>"]','{}','fixture','event'),
+      ('note:cobalt','note','note','2026-01-06T13:00:00Z','','cobalt ledger entry',null,'[]','{}','fixture','event'),
+      ('page:cobalt','note','note','2026-01-06T14:00:00Z','','cobalt ledger draft',null,'[]','{}','fixture','page')`);
+    // the reader role memory-mcp searches as: row security on, ILIKE kept off the trigram indexes
+    const reader = new pg.Pool({ connectionString: url, options: "-c role=memory_reader" });
+    try {
+      for (const query of ["[]", '", "', '"]']) expect((await search(pool, { query, exact: true })).results).toEqual([]);
+      for (const db of [pool, reader]) {
+        expect((await search(db, { query: "b@example.net", exact: true })).results.map(hit => hit.id)).toEqual(["mail:pair"]);
+        expect((await search(db, { query: 'Bo "B"', exact: true })).results.map(hit => hit.id)).toEqual(["mail:pair"]);
+        // an uncited page is restricted
+        expect((await search(db, { query: "cobalt ledger", exact: true })).results.map(hit => hit.id)).toEqual(["note:cobalt"]);
+      }
+    } finally {
+      await reader.end();
+      await pool.query("DELETE FROM memory.items WHERE id IN ('mail:pair','note:cobalt','page:cobalt')");
+    }
+  });
+
   it("bug: from/to read only when a mail was sent, so a bill sent earlier but due in the window was left out", async () => {
     await pool.query(`INSERT INTO memory.items(id,source,kind,at,title,body,meta,hash,origin) VALUES
       ('bill-due','gmail','message','2026-01-01T12:00:00Z','Kiln power bill','Kiln power bill, due Jan 10','{}','fixture','event'),
       ('bill-paid','gmail','message','2026-01-01T13:00:00Z','Kiln power bill','Kiln power bill, due Jan 5','{}','fixture','event'),
       ('bill-later','gmail','message','2026-01-01T14:00:00Z','Kiln power bill','Kiln power bill, due Jan 20','{}','fixture','event'),
+      ('bill-retracted','gmail','message','2026-01-01T17:00:00Z','Kiln power bill','Kiln power bill','{}','fixture','event'),
       ('kiln-notice','gmail','message','2026-01-01T15:00:00Z','Kiln power notice','Kiln power notice','{}','fixture','event'),
       ('booking-mail','gmail','message','2026-01-01T16:00:00Z','Kiln power visit','Kiln power visit booked','{}','fixture','event'),
       ('r-visit','record','record','2026-01-01T16:00:00Z','Kiln power visit','Kiln power visit, appointment','{"item":"booking-mail"}','fixture','event');
-      INSERT INTO memory.records(id,item_id,type,at,due_at,start_at,extractor) VALUES
-      ('rec:bill-due','bill-due','bill','2026-01-01T12:00:00Z','2026-01-10T06:00:00Z',null,'test'),
-      ('rec:bill-paid','bill-paid','bill','2026-01-01T13:00:00Z','2026-01-05T06:00:00Z',null,'test'),
-      ('rec:bill-later','bill-later','bill','2026-01-01T14:00:00Z','2026-01-20T06:00:00Z',null,'test'),
-      ('r-visit','booking-mail','appointment','2026-01-01T16:00:00Z',null,'2026-01-11T15:00:00Z','test');
+      INSERT INTO memory.records(id,item_id,type,at,due_at,start_at,extractor,superseded_by) VALUES
+      ('rec:bill-due','bill-due','bill','2026-01-01T12:00:00Z','2026-01-10T06:00:00Z',null,'test',null),
+      ('rec:bill-paid','bill-paid','bill','2026-01-01T13:00:00Z','2026-01-05T06:00:00Z',null,'test',null),
+      ('rec:bill-later','bill-later','bill','2026-01-01T14:00:00Z','2026-01-20T06:00:00Z',null,'test',null),
+      ('r-visit','booking-mail','appointment','2026-01-01T16:00:00Z',null,'2026-01-11T15:00:00Z','test',null),
+      -- a due date a correction retracted dates nothing
+      ('rec:bill-retracted','bill-retracted','bill','2026-01-01T17:00:00Z','2026-01-10T06:00:00Z',null,'test','correction:9');
       INSERT INTO memory.chunks(item_id,part,start_at,end_at,heading,people,context,text,embed_hash,embedding)
       SELECT id,0,0,length(body),title,'','',body,'fixture',array_fill(0.01::real,ARRAY[1024])::halfvec
-      FROM memory.items WHERE id IN ('bill-due','bill-paid','bill-later','kiln-notice','booking-mail','r-visit')`);
+      FROM memory.items WHERE id IN ('bill-due','bill-paid','bill-later','bill-retracted','kiln-notice','booking-mail','r-visit')`);
     fakeModels(vectors);
     try {
       const window = { from: "2026-01-09", to: "2026-01-12" };
@@ -222,15 +291,17 @@ describe.runIf(!!process.env.TEST_DATABASE_URL)("literal search and folded histo
       // a bill mailed before the window and due after it fails both bounds
       const outside = await search(pool, { query: "kiln power", exact: true, ...window, outside: true });
       expect(outside.outside_filters?.map(({ id, excluded_by }) => ({ id, excluded_by }))).toEqual([
-        { id: "kiln-notice", excluded_by: ["from"] }, { id: "bill-later", excluded_by: ["from", "to"] }, { id: "bill-paid", excluded_by: ["from"] },
+        { id: "bill-retracted", excluded_by: ["from"] }, { id: "kiln-notice", excluded_by: ["from"] }, { id: "bill-later", excluded_by: ["from", "to"] }, { id: "bill-paid", excluded_by: ["from"] },
       ]);
       // a query naming the day ranks and judges the booking by its appointment, not by when it was mailed
       const named = await search(pool, { query: "kiln power visit January 11", judge: false }, new Date("2026-01-08T12:00:00Z"));
       expect(named.results[0]).toMatchObject({ id: "booking-mail", strength: "strong" });
       expect(named.results[0]!.why).toContain("date");
+      const due = strengths(await search(pool, { query: "kiln power bill January 10", judge: false }, new Date("2026-01-08T12:00:00Z")));
+      expect(due).toMatchObject({ "bill-due": "strong", "bill-retracted": "weak" });
     } finally {
       restoreFetch();
-      await pool.query("DELETE FROM memory.items WHERE id IN ('bill-due','bill-paid','bill-later','kiln-notice','booking-mail','r-visit')");
+      await pool.query("DELETE FROM memory.items WHERE id IN ('bill-due','bill-paid','bill-later','bill-retracted','kiln-notice','booking-mail','r-visit')");
     }
   });
 
@@ -266,6 +337,26 @@ describe.runIf(!!process.env.TEST_DATABASE_URL)("literal search and folded histo
       expect(ranked.outside_filters!.every(hit => !shown.has(hit.id) && hit.source !== "note" && hit.excluded_by.join() === "source")).toBe(true);
     } finally {
       restoreFetch();
+    }
+  });
+
+  it("bug: the outside pass embedded the query a second time and lost the chunk that opens its quote", async () => {
+    const body = "a".repeat(8100) + " below the fold " + "x".repeat(1200) + " indigo turbine " + "b".repeat(8000);
+    await pool.query(`INSERT INTO memory.items(id,source,kind,at,title,body,hash,origin) VALUES ('saved:manual','saved','doc','2026-01-04','Manual',$1,'fixture','event')`, [body]);
+    await pool.query(`INSERT INTO memory.chunks (item_id,part,start_at,end_at,heading,people,context,text,embed_hash,embedding)
+      SELECT id,n,n*1500,(n+1)*1500,'Manual','','',substr(body,n*1500+1,1500),'fixture',array_fill(0.01::real,ARRAY[1024])::halfvec
+      FROM memory.items, generate_series(0,11) n WHERE id='saved:manual'`);
+    let embeds = 0;
+    fakeModels(call => { embeds++; return vectors(call); });
+    try {
+      const result = await search(pool, { query: "indigo turbine", source: ["note"], judge: false, outside: true });
+      expect(embeds).toBe(1);
+      const hit = result.outside_filters!.find(each => each.id === "saved:manual")!;
+      expect(hit.chunk).toMatch(/^saved:manual#\d+$/);
+      expect((await readItem(pool, hit.chunk)).text).toContain(hit.quote.replace(/^…|…$/g, ""));
+    } finally {
+      restoreFetch();
+      await pool.query("DELETE FROM memory.items WHERE id='saved:manual'");
     }
   });
   afterAll(async () => { await pool?.end(); });

@@ -38,8 +38,8 @@ export interface SearchInput { query: string; person?: string; source?: string[]
 export interface Result { id: string; chunk: string; title: string; url?: string; date: string; who: string; source: string; kind: string; context?: string; record?: string; quote: string; strength: "strong" | "weak"; more?: number; folded?: { id: string; date: string; title: string }[]; why: string }
 /** A caller's filter, by its input name. */
 type Filter = "person" | "source" | "from" | "to";
-/** A hit the caller's filters left out, with each filter that left it out. */
-export interface OutsideHit { id: string; title: string; source: string; date: string; who: string; quote: string; excluded_by: Filter[] }
+/** A hit the caller's filters left out, with each filter that left it out; `chunk` opens its quote, as a result's does. */
+export interface OutsideHit { id: string; chunk: string; title: string; source: string; date: string; who: string; quote: string; excluded_by: Filter[] }
 /** `results` (with id, title, url) is also the shape ChatGPT's deep research reads. `nothing_strong`: no result is strong.
  *  `outside_filters`: with `outside`, up to OUTSIDE hits the filters left out, best first. */
 export interface SearchResult { results: Result[]; nothing_strong?: true; outside_filters?: OutsideHit[]; person?: { id: string; name: string; close?: true }[]; people?: { id: string; name: string }[]; date?: string; ms: number; channels: Record<string, number>; trace?: { channels: Record<string, string[]>; fused: string[] } }
@@ -144,6 +144,29 @@ function withoutCodes(alias: string): string {
   return `${alias}.id NOT IN (SELECT memory.code_items())`;
 }
 
+/** Whether a query asks for a verification code: a code word, or four to eight digits standing alone. Digits that are a
+ *  phone number, an address, a date or a year are not a request ("555-010-4477" ends in four digits). */
+function asksForCode(query: string): boolean {
+  const rest = query.replace(/\S+@\S+|\+\d[\d\s().-]{6,}\d|(?:\b1[\s.-]?)?\(?\b\d{3}\)?[\s.-]?\d{3}[\s.-]?\d{4}\b|\b\d{4}-\d{2}-\d{2}\b|\b(?:19|20)\d{2}\b/g, " ");
+  return /\b(codes?|otp|one[- ]time|password|passcode|2fa|verification|authenticate|\d{4,8})\b/i.test(rest);
+}
+
+/** What a search may show of `alias` whatever the caller's filters: no memory line, nothing superseded or hidden, only
+ *  what the token may read, and no verification code unless the query asks for one. A record stands for the item it was
+ *  read from only when that item passes this too. */
+function eligibleSql(alias: string, input: SearchInput, includeCodes: boolean, sql: Sql): string[] {
+  const clauses = [`${alias}.source <> 'memory'`, currentSql(alias), visibleSql(alias, input.private)];
+  if (!includeCodes) clauses.push(withoutCodes(alias));
+  if (input.reach) clauses.push(reachSql(alias, sql.add(input.reach.sources), sql.add(input.reach.agent)));
+  return clauses;
+}
+
+/** A record that may date an item: current (not replaced or retracted by a correction) and not hidden. Search and
+ *  `excludedBy` read record dates only through this. */
+function datingRecord(alias: string, privateItems = false): string {
+  return `${alias}.superseded_by IS NULL${privateItems ? "" : ` AND ${alias}.id NOT IN (SELECT memory.hidden_sources())`}`;
+}
+
 /** Day bound of a from/to filter: a bare date is a whole local day (`to` inclusive). */
 function bound(value: string, end: boolean): Date {
   const date = /^\d{4}-\d{2}-\d{2}$/.test(value.trim()) ? new Date(`${value.trim()}T00:00:00`) : new Date(value);
@@ -151,13 +174,14 @@ function bound(value: string, end: boolean): Date {
   return end && /^\d{4}-\d{2}-\d{2}$/.test(value.trim()) ? new Date(date.getFullYear(), date.getMonth(), date.getDate() + 1) : date;
 }
 
-/** The items a record dates in any of `ranges` (a bill due, an appointment): the item it was read from and the record's
- *  own item, so a bill mailed before a window but due in it counts as in it. Read first and passed to the search as a
- *  list: as a subquery ORed into the window, it kept the date test off its index (a vector search took 3.4 s, not 0.1). */
-async function recordDated(pool: Pool, ranges: readonly (readonly [Date | undefined, Date | undefined])[]): Promise<string[]> {
+/** The items a current record dates in any of `ranges` (a bill due, an appointment): the item it was read from and the
+ *  record's own item, so a bill mailed before a window but due in it counts as in it. Read first and passed to the search
+ *  as a list: as a subquery ORed into the window, it kept the date test off its index (a vector search took 3.4 s, not 0.1). */
+async function recordDated(pool: Pool, ranges: readonly (readonly [Date | undefined, Date | undefined])[], privateItems?: boolean): Promise<string[]> {
   const sql = new Sql();
   const within = (column: string) => ranges.map(([from, to]) => `(${[from && `${column} >= ${sql.add(from)}`, to && `${column} < ${sql.add(to)}`].filter(Boolean).join(" AND ")})`);
-  const { rows } = await pool.query<{ id: string }>(`SELECT DISTINCT unnest(ARRAY[r.id, r.item_id]) AS id FROM memory.records r WHERE ${[...within("r.due_at"), ...within("r.start_at")].join(" OR ")}`, sql.params);
+  const { rows } = await pool.query<{ id: string }>(`SELECT DISTINCT unnest(ARRAY[r.id, r.item_id]) AS id FROM memory.records r
+    WHERE (${[...within("r.due_at"), ...within("r.start_at")].join(" OR ")}) AND ${datingRecord("r", privateItems)}`, sql.params);
   return rows.map(row => row.id);
 }
 
@@ -272,13 +296,17 @@ export function matchesDate(date: DateMention | undefined, at: Date, text: strin
   return date.phrases.slice(0, 16).some(phrase => new RegExp(`\\b${phrase}(?:st|nd|rd|th)?\\b`, "i").test(body));
 }
 
-/** Records among `items`, each with the item it was read from and that item's first chunk. */
-async function recordSources(pool: Pool, items: string[]): Promise<Map<string, Ranked>> {
-  const { rows } = await pool.query<{ record: string; item: string; chunk: string }>(
-    `SELECT r.id AS record, s.id AS item, (SELECT c.id FROM memory.chunks c WHERE c.item_id = s.id ORDER BY c.part LIMIT 1) AS chunk
+/** Records among `items`, each with the item it was read from and that item's first chunk; null when search may not show
+ *  that item (a code, hidden, superseded, out of reach), and the record, which repeats it, is left out too. */
+async function recordSources(pool: Pool, items: string[], input: SearchInput, includeCodes: boolean): Promise<Map<string, Ranked | null>> {
+  const sql = new Sql();
+  const records = sql.add(items);
+  const { rows } = await pool.query<{ record: string; item: string; shown: boolean | null; chunk: string | null }>(
+    `SELECT r.id AS record, s.id AS item, ${eligibleSql("s", input, includeCodes, sql).join(" AND ")} AS shown,
+       (SELECT c.id FROM memory.chunks c WHERE c.item_id = s.id ORDER BY c.part LIMIT 1) AS chunk
      FROM memory.items r JOIN memory.items s ON s.id = coalesce(r.meta->>'item', r.meta->'sources'->0->>'item')
-     WHERE r.id = ANY($1) AND r.source = 'record'`, [items]);
-  return new Map(rows.filter(row => row.chunk !== null).map(row => [row.record, { id: Number(row.chunk), item: row.item }]));
+     WHERE r.id = ANY(${records}) AND r.source = 'record'`, sql.params);
+  return new Map(rows.flatMap((row): [string, Ranked | null][] => !row.shown ? [[row.record, null]] : row.chunk === null ? [] : [[row.record, { id: Number(row.chunk), item: row.item }]]));
 }
 
 /** The judge's probability that each document answers the query, by index: one Clef call for them all. */
@@ -293,24 +321,13 @@ export async function judge(query: string, documents: readonly string[]): Promis
   });
 }
 
-/** The filtered search and, side by side, the same search without the caller's person, source and from/to (reach,
- *  private, exact and limit kept; no judge), whose hits the filters left out come back as `outside_filters`. On the
- *  owner's traced searches, dropping the filters found 8 answers they had hidden and lost 8 others, so both are kept. */
-async function withOutside(pool: Pool, input: SearchInput, now: Date): Promise<SearchResult> {
-  const started = Date.now();
-  const [result, wide, person] = await Promise.all([
-    search(pool, { ...input, outside: false }, now),
-    search(pool, { ...input, person: undefined, source: undefined, from: undefined, to: undefined, judge: false, trace: false, outside: false }, now),
-    input.person?.trim() ? resolvePerson(pool, input.person) : undefined,
-  ]);
-  const shown = new Set(result.results.flatMap(hit => [hit.id, ...(hit.folded ?? []).map(each => each.id)]));
-  const fresh = wide.results.filter(hit => !shown.has(hit.id));
-  const excluded = await excludedBy(pool, input, person, fresh.map(hit => hit.id));
-  const outside = fresh.flatMap(({ id, title, source, date, who, quote }) => {
-    const by = excluded.get(id) ?? [];
-    return by.length ? [{ id, title, source, date, who, quote, excluded_by: by }] : [];
-  }).slice(0, OUTSIDE);
-  return { ...result, ...(outside.length ? { outside_filters: outside } : {}), ms: Date.now() - started };
+/** Up to OUTSIDE of the unfiltered pass's first hits (`candidates`, item ids best first) that the caller's filters left out
+ *  and `results` do not show, each with the filters that left it out; only those are rendered. */
+async function outsideOf(results: Result[], candidates: string[], excluded: Map<string, Filter[]>, render: (items: string[]) => Promise<Result[]>): Promise<OutsideHit[]> {
+  const shown = new Set(results.flatMap(hit => [hit.id, ...(hit.folded ?? []).map(each => each.id)]));
+  const chosen = candidates.filter(id => !shown.has(id) && excluded.get(id)?.length);
+  if (chosen.length === 0) return [];
+  return (await render(chosen)).map(({ id, chunk, title, source, date, who, quote }) => ({ id, chunk, title, source, date, who, quote, excluded_by: excluded.get(id)! }));
 }
 
 /** Which of the caller's filters each item fails. A record's dates count for from/to as they do in search. */
@@ -329,7 +346,7 @@ async function excludedBy(pool: Pool, input: SearchInput, person: Person[] | und
        coalesce(${input.source?.length ? `i.source = ANY(${sql.add(input.source)})` : "true"}, false) AS source,
        ${dated(from && `d >= ${from}`)} AS after, ${dated(to && `d < ${to}`)} AS before, ${dated(from && `d >= ${from}`, to && `d < ${to}`)} AS inside
      FROM memory.items i CROSS JOIN LATERAL (SELECT ARRAY[i.at] || ARRAY(SELECT d FROM memory.records r CROSS JOIN LATERAL unnest(ARRAY[r.due_at, r.start_at]) d
-       WHERE (r.id = i.id OR r.item_id = i.id) AND d IS NOT NULL) AS dates) x
+       WHERE (r.id = i.id OR r.item_id = i.id) AND d IS NOT NULL AND ${datingRecord("r", input.private)}) AS dates) x
      WHERE i.id = ANY(${items})`, sql.params);
   return new Map(rows.map(row => {
     // one date before the window and another after it (a bill mailed before, due after) fails both bounds at once
@@ -343,122 +360,158 @@ async function excludedBy(pool: Pool, input: SearchInput, person: Person[] | und
   }));
 }
 
+/** The eligible items a search reads, as a SQL condition on `i` and its parameters. */
+interface Scope { sql: Sql; where: string }
+
+const inConversation = (row: HitRow) => row.thread !== null && (row.source === "imessage" || row.source === "chat" && row.origin === "context");
+
+/** The conversations of the texts among `rows`, and the bodies of the other items and of `also`. */
+async function evidence(pool: Pool, rows: HitRow[], also: string[], input: SearchInput, includeCodes: boolean): Promise<[Map<string, Line[]>, Map<string, string>]> {
+  const [talk, bodies] = await Promise.all([
+    conversations(pool, rows.filter(inConversation).map(row => row.item_id), input, includeCodes),
+    pool.query<{ id: string; body: string }>("SELECT id, body FROM memory.items WHERE id = ANY($1) AND NOT (source = 'imessage' AND thread IS NOT NULL)", [[...rows.map(row => row.item_id), ...also]]),
+  ]);
+  return [talk, new Map(bodies.rows.map(row => [row.id, row.body]))];
+}
+
+/** With `outside` and any of the caller's filters (person, source, from/to), search also ranks the eligible items
+ *  without them, on the same query embedding and with no judge, and reports up to OUTSIDE of that pass's first `limit`
+ *  hits the filters left out as `outside_filters`. On the owner's traced searches, dropping the filters found 8 answers
+ *  they had hidden and lost 8 others, so both are kept. */
 export async function search(pool: Pool, input: SearchInput, now = new Date()): Promise<SearchResult> {
-  if (input.outside && (input.person?.trim() || input.source?.length || input.from || input.to)) return withOutside(pool, input, now);
   const started = Date.now();
   if (input.exact && !input.query.trim()) return { results: [], nothing_strong: true, ms: Date.now() - started, channels: { exact: 0 } };
   const limit = Math.min(30, Math.max(1, Math.round(input.limit ?? 10)));
-  const sql = new Sql();
-  const clauses = ["i.source <> 'memory'", currentSql("i")];
-  clauses.push(visibleSql("i", input.private));
-  const includeCodes = /\b(codes?|otp|one[- ]time|password|passcode|2fa|verification|authenticate|\d{4,8})\b/i.test(input.query);
-  if (!includeCodes) clauses.push(withoutCodes("i"));
-  if (input.cards) {
-    const card = ["card.item_id = i.id"];
-    if (input.cards.kind) card.push(`card.kind = ${sql.add(input.cards.kind)}`);
-    if (input.cards.status) card.push(`card.status = ${sql.add(input.cards.status)}`);
-    if (input.cards.project) card.push(`EXISTS (SELECT 1 FROM unnest(card.projects) project WHERE strpos(lower(project), lower(${sql.add(input.cards.project)})) > 0)`);
-    clauses.push(`EXISTS (SELECT 1 FROM memory.cards card WHERE ${card.join(" AND ")})`);
-  }
-  let person: Person[] | undefined;
-  if (input.person?.trim()) {
-    person = await resolvePerson(pool, input.person);
-    if (person.length === 0) return { results: [], nothing_strong: true, person: [], ms: Date.now() - started, channels: {} };
-    clauses.push(personSql("i", person, ids => sql.add(ids)));
-  }
-  if (input.reach) clauses.push(reachSql("i", sql.add(input.reach.sources), sql.add(input.reach.agent)));
-  if (input.source?.length) clauses.push(`i.source = ANY(${sql.add(input.source)})`);
-  if (input.from || input.to) {
-    const from = input.from ? bound(input.from, false) : undefined;
-    const to = input.to ? bound(input.to, true) : undefined;
-    const dated = await recordDated(pool, [[from, to]]);
-    clauses.push(`(${[from && `i.at >= ${sql.add(from)}`, to && `i.at < ${sql.add(to)}`].filter(Boolean).join(" AND ")} OR i.id = ANY(${sql.add(dated)}))`);
-  }
-  const where = clauses.join(" AND ");
+  const includeCodes = asksForCode(input.query);
+  const person = input.person?.trim() ? await resolvePerson(pool, input.person) : undefined;
+  const resolved = person ? { person: person.map(({ id, name, close }) => ({ id, name, ...(close ? { close } : {}) })) } : {};
+  const outside = !!input.outside && !!(person || input.source?.length || input.from || input.to);
+  const nobody = person?.length === 0;
+  if (nobody && !outside) return { results: [], nothing_strong: true, ...resolved, ms: Date.now() - started, channels: {} };
+  const from = input.from ? bound(input.from, false) : undefined;
+  const to = input.to ? bound(input.to, true) : undefined;
+  const windowed = from || to ? await recordDated(pool, [[from, to]], input.private) : [];
+  const scope = (filtered: boolean): Scope => {
+    const sql = new Sql();
+    const clauses = eligibleSql("i", input, includeCodes, sql);
+    if (input.cards) {
+      const card = ["card.item_id = i.id"];
+      if (input.cards.kind) card.push(`card.kind = ${sql.add(input.cards.kind)}`);
+      if (input.cards.status) card.push(`card.status = ${sql.add(input.cards.status)}`);
+      if (input.cards.project) card.push(`EXISTS (SELECT 1 FROM unnest(card.projects) project WHERE strpos(lower(project), lower(${sql.add(input.cards.project)})) > 0)`);
+      clauses.push(`EXISTS (SELECT 1 FROM memory.cards card WHERE ${card.join(" AND ")})`);
+    }
+    if (filtered && person) clauses.push(personSql("i", person, ids => sql.add(ids)));
+    if (filtered && input.source?.length) clauses.push(`i.source = ANY(${sql.add(input.source)})`);
+    if (filtered && (from || to)) clauses.push(`(${[from && `i.at >= ${sql.add(from)}`, to && `i.at < ${sql.add(to)}`].filter(Boolean).join(" AND ")} OR i.id = ANY(${sql.add(windowed)}))`);
+    return { sql, where: clauses.join(" AND ") };
+  };
+  const filtered = scope(true);
+  const wide = outside ? scope(false) : undefined;
+  const outsideField = (hits: OutsideHit[]) => hits.length ? { outside_filters: hits } : {};
+
   if (input.exact) {
-    const result = await exactSearch(pool, input, where, sql, limit, includeCodes);
-    return { ...result, ...(person ? { person: person.map(({ id, name, close }) => ({ id, name, ...(close ? { close } : {}) })) } : {}), ms: Date.now() - started };
+    const shown = async (rows: HitRow[], count: number) => {
+      const talk = await conversations(pool, rows.filter(inConversation).map(row => row.item_id), input, includeCodes);
+      return renderHits(pool, await groupHits(pool, rows, talk, count, input, includeCodes), [], row => ({ text: row.text, strength: "strong", why: "exact" }), input.query);
+    };
+    const [rows, wideRows] = await Promise.all([nobody ? [] : exactRows(pool, input.query, filtered), wide ? exactRows(pool, input.query, wide) : []]);
+    const candidates = wideRows.slice(0, limit).map(row => row.item_id);
+    const [results, excluded] = await Promise.all([shown(rows, limit), excludedBy(pool, input, person, candidates)]);
+    const outsideHits = await outsideOf(results, candidates, excluded, items => shown(wideRows.filter(row => items.includes(row.item_id)), OUTSIDE));
+    const ids = rows.map(row => row.item_id);
+    return { results, ...(results.length ? {} : { nothing_strong: true }), ...outsideField(outsideHits), ...resolved, ms: Date.now() - started, channels: { exact: rows.length },
+      ...(input.trace ? { trace: { channels: { exact: ids }, fused: ids } } : {}) };
   }
 
   const date = dateMention(input.query, now);
   // a bill due or an appointment in the days the query names is dated in them, as from/to read it
-  const dated = new Set(date ? await recordDated(pool, date.ranges) : []);
+  const dated = new Set(date ? await recordDated(pool, date.ranges, input.private) : []);
   const queryTerms = queryWords(input.query);
   const words = date ? queryWords(date.spans.reduce((rest, span) => rest.replace(span, " "), input.query)) : queryTerms;
-  const named = person ? [] : await peopleNamed(pool, input.query);
-  const sources = input.source?.length ? [] : SOURCE_WORDS.filter(([pattern]) => pattern.test(input.query)).flatMap(([, list]) => list);
-  const scoped = (extra: (local: Sql) => string, newest = false) => {
-    const local = new Sql();
-    local.params.push(...sql.params);
-    const condition = extra(local);
-    return words.length > 0
-      ? wordChannel(pool, words, where, local, condition, newest)
-      : channel(pool, `SELECT c.id, c.item_id FROM memory.chunks c JOIN memory.items i ON i.id = c.item_id WHERE ${where}${condition} ORDER BY i.at DESC LIMIT ${CHANNEL_TOP}`, local.params);
-  };
-  // without the query's embedding (failed, or past its deadline) the other channels still answer
-  const meaning = async (): Promise<Ranked[]> => {
-    const vector = await embed([input.query], { query: true }).then(([each]) => each, (error: unknown) => {
-      console.warn(`${new Date().toISOString()} embed: ${error instanceof Error ? error.message : String(error)}`);
-      return undefined;
-    });
-    if (!vector) return [];
-    const local = new Sql();
-    local.params.push(...sql.params);
-    const v = local.add(`[${vector.join(",")}]`);
-    return channel(pool, `SELECT id, item_id FROM (SELECT c.id, c.item_id, c.embedding <=> ${v}::halfvec AS d FROM memory.chunks c JOIN memory.items i ON i.id = c.item_id WHERE ${where} ORDER BY d LIMIT ${CHANNEL_TOP}) x ORDER BY d`, local.params);
-  };
-  const pending: [string, Promise<Ranked[]>][] = [["words", wordChannel(pool, words, where, sql)], ["meaning", meaning()]];
-  // each filter the query resolves is a channel of its own; two or more also make one channel of the items that meet them all
-  const filters: [string, (local: Sql) => string][] = [];
-  if (date) filters.push(["date", local => inDates(date, local, [...dated])]);
-  if (named.length > 0) filters.push(["person", local => ` AND ${personSql("i", named, ids => local.add(ids))}`]);
-  if (sources.length > 0) filters.push(["source", local => ` AND i.source = ANY(${local.add(sources)})`]);
-  for (const [name, condition] of filters) pending.push([name, scoped(condition)]);
-  if (filters.length > 1) pending.push(["combined", scoped(local => filters.map(([, condition]) => condition(local)).join(""))]);
-  // "the latest Acme email": the best word matches, newest first
-  if (RECENCY.test(input.query) && words.length > 0) pending.push(["recent", scoped(local => filters.find(([name]) => name === "source")?.[1](local) ?? "", true)]);
-  // an order number, booking code or phone the query names: what holds it exactly
-  const codes = words.filter(word => word.length >= 5 && /\d/.test(word));
-  if (codes.length > 0) pending.push(["code", wordChannel(pool, codes, where, sql)]);
-  const channels: Record<string, Ranked[]> = Object.fromEntries(await Promise.all(pending.map(async ([name, list]) => [name, await list] as const)));
-  const standsFor = await recordSources(pool, [...new Set(Object.values(channels).flatMap(list => list.map(each => each.item)))]);
-
-  // reciprocal rank fusion over chunks, then one hit per item: its best chunk, or a record of it (shown with the item); what
-  // meets every filter the query names, or holds a code it names, counts triple
-  const fused = new Map<number, { item: string; score: number }>();
-  for (const [name, list] of Object.entries(channels)) for (const [rank, each] of list.entries()) {
-    const entry = fused.get(each.id) ?? { item: each.item, score: 0 };
-    entry.score += (name === "combined" || name === "code" ? 3 : 1) / (RRF_K + rank + 1);
-    fused.set(each.id, entry);
-  }
-  const best = new Map<string, { id: number; record?: string }>();
-  for (const [id, entry] of [...fused].sort((a, b) => b[1].score - a[1].score)) {
-    const stands = standsFor.get(entry.item);
-    const slot = best.get(stands?.item ?? entry.item);
-    if (!slot) best.set(stands?.item ?? entry.item, stands ? { id: stands.id, record: entry.item } : { id });
-    else if (stands && !slot.record) slot.record = entry.item;
-  }
-  let order = [...best].map(([item, { id }]) => ({ item, id }));
+  // the unfiltered pass looks for the people and sources the query names, as a search without filters does
+  const namedAll = person && !outside ? [] : await peopleNamed(pool, input.query);
+  const named = person ? [] : namedAll;
+  const sourceWords = SOURCE_WORDS.filter(([pattern]) => pattern.test(input.query)).flatMap(([, list]) => list);
   // an id the query names exactly is the first hit
   const tokens = input.query.split(/\s+/).map(each => each.replace(/^[("'“‘]+|[)"'”’.,;:!?]+$/g, "")).filter(each => /^(?:[\w.-]+:\S+|[a-z]-[\w-]{3,})$/.test(each));
-  if (tokens.length > 0) {
-    const local = new Sql();
-    local.params.push(...sql.params);
-    const { rows } = await pool.query<{ id: string; item_id: string }>(`SELECT DISTINCT ON (c.item_id) c.id, c.item_id FROM memory.chunks c JOIN memory.items i ON i.id = c.item_id WHERE ${where} AND c.item_id = ANY(${local.add(tokens)}) ORDER BY c.item_id, c.part`, local.params);
-    order = [...ranked(rows), ...order.filter(each => !rows.some(row => row.item_id === each.item))];
-  }
+  // an order number, booking code or phone the query names: what holds it exactly
+  const codes = words.filter(word => word.length >= 5 && /\d/.test(word));
+  // one embedding for both passes; without it (failed, or past its deadline) the other channels still answer
+  const vector = embed([input.query], { query: true }).then(([each]) => each, (error: unknown) => {
+    console.warn(`${new Date().toISOString()} embed: ${error instanceof Error ? error.message : String(error)}`);
+    return undefined;
+  });
+  const rank = async ({ sql, where }: Scope, named: Person[], sources: string[]) => {
+    const scoped = (extra: (local: Sql) => string, newest = false) => {
+      const local = new Sql();
+      local.params.push(...sql.params);
+      const condition = extra(local);
+      return words.length > 0
+        ? wordChannel(pool, words, where, local, condition, newest)
+        : channel(pool, `SELECT c.id, c.item_id FROM memory.chunks c JOIN memory.items i ON i.id = c.item_id WHERE ${where}${condition} ORDER BY i.at DESC LIMIT ${CHANNEL_TOP}`, local.params);
+    };
+    const meaning = async (): Promise<Ranked[]> => {
+      const each = await vector;
+      if (!each) return [];
+      const local = new Sql();
+      local.params.push(...sql.params);
+      const v = local.add(`[${each.join(",")}]`);
+      return channel(pool, `SELECT id, item_id FROM (SELECT c.id, c.item_id, c.embedding <=> ${v}::halfvec AS d FROM memory.chunks c JOIN memory.items i ON i.id = c.item_id WHERE ${where} ORDER BY d LIMIT ${CHANNEL_TOP}) x ORDER BY d`, local.params);
+    };
+    const pending: [string, Promise<Ranked[]>][] = [["words", wordChannel(pool, words, where, sql)], ["meaning", meaning()]];
+    // each filter the query resolves is a channel of its own; two or more also make one channel of the items that meet them all
+    const filters: [string, (local: Sql) => string][] = [];
+    if (date) filters.push(["date", local => inDates(date, local, [...dated])]);
+    if (named.length > 0) filters.push(["person", local => ` AND ${personSql("i", named, ids => local.add(ids))}`]);
+    if (sources.length > 0) filters.push(["source", local => ` AND i.source = ANY(${local.add(sources)})`]);
+    for (const [name, condition] of filters) pending.push([name, scoped(condition)]);
+    if (filters.length > 1) pending.push(["combined", scoped(local => filters.map(([, condition]) => condition(local)).join(""))]);
+    // "the latest Acme email": the best word matches, newest first
+    if (RECENCY.test(input.query) && words.length > 0) pending.push(["recent", scoped(local => filters.find(([name]) => name === "source")?.[1](local) ?? "", true)]);
+    if (codes.length > 0) pending.push(["code", wordChannel(pool, codes, where, sql)]);
+    const channels: Record<string, Ranked[]> = Object.fromEntries(await Promise.all(pending.map(async ([name, list]) => [name, await list] as const)));
+    const standsFor = await recordSources(pool, [...new Set(Object.values(channels).flatMap(list => list.map(each => each.item)))], input, includeCodes);
+
+    // reciprocal rank fusion over chunks, then one hit per item: its best chunk, or a record of it (shown with the item); what
+    // meets every filter the query names, or holds a code it names, counts triple
+    const fused = new Map<number, { item: string; score: number }>();
+    for (const [name, list] of Object.entries(channels)) for (const [rank, each] of list.entries()) {
+      const entry = fused.get(each.id) ?? { item: each.item, score: 0 };
+      entry.score += (name === "combined" || name === "code" ? 3 : 1) / (RRF_K + rank + 1);
+      fused.set(each.id, entry);
+    }
+    const best = new Map<string, { id: number; record?: string }>();
+    for (const [id, entry] of [...fused].sort((a, b) => b[1].score - a[1].score)) {
+      const stands = standsFor.get(entry.item);
+      if (stands === null) continue;
+      const slot = best.get(stands?.item ?? entry.item);
+      if (!slot) best.set(stands?.item ?? entry.item, stands ? { id: stands.id, record: entry.item } : { id });
+      else if (stands && !slot.record) slot.record = entry.item;
+    }
+    let order = [...best].map(([item, { id }]) => ({ item, id }));
+    if (tokens.length > 0) {
+      const local = new Sql();
+      local.params.push(...sql.params);
+      const { rows } = await pool.query<{ id: string; item_id: string }>(`SELECT DISTINCT ON (c.item_id) c.id, c.item_id FROM memory.chunks c JOIN memory.items i ON i.id = c.item_id WHERE ${where} AND c.item_id = ANY(${local.add(tokens)}) ORDER BY c.item_id, c.part`, local.params);
+      order = [...ranked(rows), ...order.filter(each => !rows.some(row => row.item_id === each.item))];
+    }
+    return { channels, standsFor, best, order };
+  };
+  const [ranking, wideRanking] = await Promise.all([
+    nobody ? { channels: {}, standsFor: new Map<string, Ranked | null>(), best: new Map<string, { id: number; record?: string }>(), order: [] } : rank(filtered, named, input.source?.length ? [] : sourceWords),
+    wide && rank(wide, namedAll, sourceWords),
+  ]);
+  const { channels, standsFor, best } = ranking;
+  let order = ranking.order;
 
   const fusedOrder = input.trace ? order.map(each => each.item) : [];
+  const candidates = wideRanking?.order.slice(0, limit).map(each => each.item) ?? [];
   // the judged head, and room for the texts a conversation already shows
-  const details = await hitRows(pool, order.slice(0, Math.max(JUDGE_TOP, limit * 2)).map(each => each.id));
+  const [details, excluded] = await Promise.all([hitRows(pool, order.slice(0, Math.max(JUDGE_TOP, limit * 2)).map(each => each.id)), excludedBy(pool, input, person, candidates)]);
   const head = order.slice(0, JUDGE_TOP).filter(each => details.has(each.id));
   const rows = [...details.values()];
-  const records = rows.flatMap(row => best.get(row.item_id)?.record ?? []);
-  const [talk, bodies] = await Promise.all([
-    conversations(pool, rows.filter(row => row.thread !== null && (row.source === "imessage" || row.source === "chat" && row.origin === "context")).map(row => row.item_id), input, includeCodes),
-    pool.query<{ id: string; body: string }>("SELECT id, body FROM memory.items WHERE id = ANY($1) AND NOT (source = 'imessage' AND thread IS NOT NULL)", [[...rows.map(row => row.item_id), ...records]]),
-  ]);
-  const body = new Map(bodies.rows.map(row => [row.id, row.body]));
+  const [talk, body] = await evidence(pool, rows, rows.flatMap(row => best.get(row.item_id)?.record ?? []), input, includeCodes);
   const ownerWords = new Set(queryWords(`${OWNER.name} ${OWNER.fullName}`));
   const contentWords = words.filter(word => !ownerWords.has(word) && !SOURCE_WORDS.some(([pattern]) => pattern.test(word)));
   const firstWord = input.query.match(/[\p{L}][\p{L}\p{N}'’_.@+-]*/u)?.[0];
@@ -483,9 +536,9 @@ export async function search(pool: Pool, input: SearchInput, now = new Date()): 
 
   const sets = Object.fromEntries(Object.entries(channels).map(([name, list]) => [name, new Set(list.map(each => standsFor.get(each.item)?.item ?? each.item))]));
   // from/to already chose the candidates (by the item's date or its record's), so only the query's own dates rank here
-  const candidates = order.filter(each => details.has(each.id)).map(each => details.get(each.id)!);
+  const shown = order.filter(each => details.has(each.id)).map(each => details.get(each.id)!);
   const strengths = new Map<number, Result["strength"]>();
-  for (const row of candidates) {
+  for (const row of shown) {
     const text = fold(`${row.title} ${row.who} ${row.context} ${body.get(row.item_id) ?? row.text} ${(talk.get(row.item_id) ?? []).map(line => line.body).join(" ")}`);
     const contains = (word: string) => containsTerm(text, word) || [...(person ?? []), ...named].some(each => queryWords([each.name, ...each.aliases, each.relationship ?? ""].join(" ")).includes(word) && fold(row.who).includes(fold(each.name)));
     const covered = anchors.every(contains);
@@ -493,8 +546,8 @@ export async function search(pool: Pool, input: SearchInput, now = new Date()): 
     strengths.set(row.id, strengthOf(relevance.get(row.id), matchesDate(date, row.at, text) || dated.has(row.item_id), exact, covered));
   }
   const strong = (row: HitRow) => strengths.get(row.id)!;
-  candidates.sort((a, b) => Number(strong(b) === "strong") - Number(strong(a) === "strong"));
-  const entries = await groupHits(pool, candidates, talk, limit, input, includeCodes);
+  shown.sort((a, b) => Number(strong(b) === "strong") - Number(strong(a) === "strong"));
+  const entries = await groupHits(pool, shown, talk, limit, input, includeCodes);
   const results = await renderHits(pool, entries, words, row => {
     const record = body.get(best.get(row.item_id)?.record ?? "");
     return {
@@ -503,8 +556,15 @@ export async function search(pool: Pool, input: SearchInput, now = new Date()): 
       why: Object.keys(sets).filter(name => sets[name]!.has(row.item_id)).join(" · "),
     };
   });
+  const outsideHits = await outsideOf(results, candidates, excluded, async items => {
+    const chunks = wideRanking!.order.filter(each => items.includes(each.item)).map(each => each.id);
+    const found = await hitRows(pool, chunks);
+    const rows = chunks.flatMap(id => found.get(id) ?? []);
+    const [talk, body] = await evidence(pool, rows, [], input, includeCodes);
+    return renderHits(pool, await groupHits(pool, rows, talk, OUTSIDE, input, includeCodes), words, row => ({ text: body.get(row.item_id) ?? row.text, strength: "weak", why: "" }));
+  });
   return {
-    results, ...(!results.some(row => row.strength === "strong" || row.source === "omp") ? { nothing_strong: true as const } : {}), ...(person ? { person: person.map(({ id, name, close }) => ({ id, name, ...(close ? { close } : {}) })) } : {}), ...(named.length ? { people: named.map(({ id, name }) => ({ id, name })) } : {}),
+    results, ...(!results.some(row => row.strength === "strong" || row.source === "omp") ? { nothing_strong: true as const } : {}), ...outsideField(outsideHits), ...resolved, ...(named.length ? { people: named.map(({ id, name }) => ({ id, name })) } : {}),
     ...(date ? { date: date.label } : {}), ms: Date.now() - started, channels: Object.fromEntries(Object.entries(channels).map(([name, list]) => [name, list.length])),
     ...(input.trace ? { trace: { channels: Object.fromEntries(Object.entries(channels).map(([name, list]) => [name, [...new Set(list.map(each => each.item))]])), fused: fusedOrder } } : {}),
   };
@@ -563,15 +623,14 @@ function phoneDigits(query: string): string | undefined {
   return /^1?\d{10}$/.test(digits) ? digits.slice(-10) : undefined;
 }
 
-/** Exact search reads the item, not its derived chunks or a model's interpretation of the query: its text, title, sender
- *  and recipients, so an address or number that only a header holds is found. */
-async function exactSearch(pool: Pool, input: SearchInput, where: string, sql: Sql, limit: number, includeCodes: boolean): Promise<Omit<SearchResult, "ms">> {
-  const pattern = sql.add(`%${input.query.replace(/[\\%_]/g, "\\$&")}%`);
-  const phone = phoneDigits(input.query);
-  const handle = phone ? sql.add(`%${phone}%`) : pattern;
+/** Exact search reads the item, not its derived chunks or a model's interpretation of the query: its text, title,
+ *  sender and recipients (memory.items_containing, which reaches their indexes through a reader's row security),
+ *  newest first. */
+async function exactRows(pool: Pool, query: string, { sql, where }: Scope): Promise<HitRow[]> {
+  const local = new Sql();
+  local.params.push(...sql.params);
   const { rows } = await pool.query<HitRow>(`WITH matches AS MATERIALIZED (
-      SELECT i.* FROM memory.items i WHERE ${where}
-        AND (i.body ILIKE ${pattern} OR i.title ILIKE ${pattern} OR i.sender ILIKE ${handle} OR i.sender_name ILIKE ${pattern} OR i.recipients::text ILIKE ${handle})
+      SELECT i.* FROM memory.items i WHERE i.id IN (SELECT memory.items_containing(${local.add(query)}, ${local.add(phoneDigits(query) ?? query)})) AND ${where}
       ORDER BY i.at DESC, i.id LIMIT ${CHANNEL_TOP}
     )
     SELECT 0 AS id, i.id AS item_id, 0 AS part, 0 AS start_at, i.body AS text, '' AS context,
@@ -579,14 +638,8 @@ async function exactSearch(pool: Pool, input: SearchInput, where: string, sql: S
       i.at, i.source, i.kind, i.origin, i.url, i.thread, rec.same_as, rec.org, rec.ref, ${WHO} AS who
     FROM matches i LEFT JOIN LATERAL (
       SELECT r.same_as, r.org, r.ref FROM memory.records r WHERE r.item_id = i.id AND r.type IN ('order', 'appointment') ORDER BY r.at DESC LIMIT 1
-    ) rec ON true ORDER BY i.at DESC, i.id`, sql.params);
-  const candidates = rows.map(row => ({ ...row, at: new Date(row.at) }));
-  const talk = await conversations(pool, candidates.filter(row => row.thread !== null && (row.source === "imessage" || row.source === "chat" && row.origin === "context")).map(row => row.item_id), input, includeCodes);
-  const entries = await groupHits(pool, candidates, talk, limit, input, includeCodes);
-  const results = await renderHits(pool, entries, [], row => ({ text: row.text, strength: "strong", why: "exact" }), input.query);
-  const ids = candidates.map(row => row.item_id);
-  return { results, ...(results.length ? {} : { nothing_strong: true }), channels: { exact: candidates.length },
-    ...(input.trace ? { trace: { channels: { exact: ids }, fused: ids } } : {}) };
+    ) rec ON true ORDER BY i.at DESC, i.id`, local.params);
+  return rows.map(row => ({ ...row, at: new Date(row.at) }));
 }
 
 /** A ranked chunk and the best quote in its document need not even be on the same page.
