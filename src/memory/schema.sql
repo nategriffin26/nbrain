@@ -202,7 +202,8 @@ create table if not exists memory.private (
 -- (their projects, tastes, what they asked for). craft: for a reference, what is good about it in craft terms. url: the
 -- thing itself (a tool's site, the page a post points at) when that is not the item's url. capture: files under
 -- $BRAIN_HOME (screenshot png, recording webm). hash: the item hash the card was written from; a changed item is carded
--- again. An install from before Dec 2026 also has status columns, which library_mark (retired) set and nothing reads.
+-- again. An install from before Dec 2026 also has status columns, which library_mark set, and a corrected column, which
+-- correct set; both tools are retired and nothing reads the columns.
 create table if not exists memory.cards (
 	id text primary key,
 	item_id text not null unique references memory.items(id) on delete cascade,
@@ -220,8 +221,6 @@ create table if not exists memory.cards (
 	updated_at timestamptz not null default now()
 );
 create index if not exists cards_by_kind on memory.cards (kind);
--- corrected: the fields a correction set, as {"what": "correction:<id>", …}; a later triage keeps those fields.
-alter table memory.cards add column if not exists corrected jsonb not null default '{}';
 -- Items the triage read and found nothing worth a card in, by hash: a changed item is read again.
 create table if not exists memory.uncarded (
 	item_id text primary key references memory.items(id) on delete cascade,

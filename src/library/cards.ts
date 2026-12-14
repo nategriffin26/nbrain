@@ -132,9 +132,6 @@ async function triageOne(pool: Pool, row: ItemRow, setup: Setup): Promise<void> 
   const card = triage.keep ? triage.card : undefined;
   const project = textOf(row.meta.project);
   if (card && project) card.projects = [project, ...card.projects.filter(name => name.toLowerCase() !== project.toLowerCase())];
-  // what a correction set stays as it set it
-  const { rows: [kept] } = await pool.query<{ what: string; why: string; corrected: Record<string, string> }>("SELECT what, why, corrected FROM memory.cards WHERE item_id = $1", [row.id]);
-  if (card && kept) for (const field of ["what", "why"] as const) if (kept.corrected[field]) card[field] = kept[field];
   if (card || enriched) await rewrite(pool, row, card, enriched, setup.model);
   if (!card) return uncarded(pool, row.id);
   await pool.query(
