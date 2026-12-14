@@ -95,6 +95,18 @@ create index if not exists items_by_event on memory.items (event_id);
 create index if not exists items_exact on memory.items using gin (body gin_trgm_ops, title gin_trgm_ops);
 -- and on who sent or received it (a phone number or address no text holds): items_exact_handles, read by the same OR.
 create index if not exists items_exact_handles on memory.items using gin (sender gin_trgm_ops, sender_name gin_trgm_ops, (recipients::text) gin_trgm_ops);
+-- Verification codes: mail and texts holding a one-time code, which search leaves out unless the query asks for one
+-- (search.ts withoutCodes). The partial index keeps their ids at hand; as a regex in each ranked search's join, the
+-- test ran on every item joined, 1.35 s of a 2 s unfiltered word match. code_items reads the index (its predicate is
+-- the index's, word for word) as its owner, so the page policy on items is not evaluated again.
+create index if not exists items_codes on memory.items (id) where source in ('gmail', 'imessage')
+	and (title || ' ' || left(body, 1000)) ~* '(verification|security|authentication|one.time|login|sign.in)[ -]*(code|pin)|code (is|for your)|[0-9]{4,8} is your';
+create or replace function memory.code_items() returns setof text
+language sql stable security definer set search_path = pg_catalog, pg_temp as $$
+	select id from memory.items where source in ('gmail', 'imessage')
+		and (title || ' ' || left(body, 1000)) ~* '(verification|security|authentication|one.time|login|sign.in)[ -]*(code|pin)|code (is|for your)|[0-9]{4,8} is your'
+$$;
+revoke execute on function memory.code_items() from public;
 -- The agent whose part of the record an item is (its pages, its chats, its work items); null for the owner's own record. A
 -- work-scope token reads only its own agent's part beside the work sources (mcp/types.ts reachOf).
 alter table memory.items add column if not exists agent text;

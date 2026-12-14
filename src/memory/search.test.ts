@@ -436,4 +436,16 @@ describe.runIf(!!process.env.TEST_DATABASE_URL)("literal search and folded histo
       restoreFetch();
     }
   });
+
+  it("leaves a verification code out of ranked search unless the query asks for one", async () => {
+    fakeModels(vectors);
+    try {
+      const ids = async (query: string) => (await search(pool, { query, judge: false, limit: 30 })).results.map(hit => hit.id);
+      expect(await ids("cerulean hinge")).not.toContain("code");
+      expect(await ids("cerulean hinge code")).toContain("code");
+      expect(await ids("cerulean hinge 123456")).toContain("code");
+    } finally {
+      restoreFetch();
+    }
+  });
 });

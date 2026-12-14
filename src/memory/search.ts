@@ -139,9 +139,9 @@ export function containsTerm(text: string, term: string): boolean {
   return new RegExp(`(?:^|[^\\p{L}\\p{N}])${escaped}(?=$|[^\\p{L}\\p{N}])`, "iu").test(text);
 }
 
-
+/** A verification code (memory.code_items, schema.sql) is left out unless the query asks for one. */
 function withoutCodes(alias: string): string {
-  return `NOT (${alias}.source IN ('gmail', 'imessage') AND (${alias}.title || ' ' || left(${alias}.body, 1000)) ~* '(verification|security|authentication|one.time|login|sign.in)[ -]*(code|pin)|code (is|for your)|[0-9]{4,8} is your')`;
+  return `${alias}.id NOT IN (SELECT memory.code_items())`;
 }
 
 /** Day bound of a from/to filter: a bare date is a whole local day (`to` inclusive). */
