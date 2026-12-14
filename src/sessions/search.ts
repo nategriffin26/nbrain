@@ -148,8 +148,10 @@ export function sessionPages(parts: readonly SessionPart[], expandedEntry?: stri
     room = PAGE_BYTES;
   }
   for (const part of parts) {
+    // A result shows no more than was indexed: the clipped text when selected, else that text's first line.
+    const clipped = part.kind === "tool_result" ? clipToolResult(part.text) : "";
     const body = part.kind === "tool_call" ? part.text.replace(/\s+/g, " ") : part.kind === "tool_result"
-      ? part.entry === expandedEntry ? clipToolResult(part.text) : part.text.split(/\r?\n/, 1)[0]! : part.text;
+      ? part.entry === expandedEntry ? clipped : clipped.split(/\r?\n/, 1)[0]! : part.text;
     const line = Buffer.from(`[${part.entry} · ${part.at ?? "undated"} · ${part.kind}${part.tool ? ` · ${part.tool}` : ""}]\n${body}\n\n`);
     // Fetch opens the first page containing this entry. Don't strand its header on the previous page.
     if (part.entry === expandedEntry && text && line.length > room) finishPage();

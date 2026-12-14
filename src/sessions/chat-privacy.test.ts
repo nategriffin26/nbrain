@@ -32,6 +32,18 @@ function archive(runId: string) {
     message("silent", runId, "user", []),
   ].map(row => JSON.stringify(row)).join("\n"));
 }
+/** One day of tool traces, keyed by run as optmem keys them. */
+function trace(admissions: { key: string; kind: string; text: string }[], day = "2026-12-01") {
+  return Buffer.from([
+    { type: "trace", row: { thread: "thread", day } },
+    ...admissions.map(row => ({ type: "admission", row: { ...row, date: `${stamp}Z` } })),
+  ].map(row => JSON.stringify(row)).join("\n"));
+}
+/** A shell call and its result per run. */
+const shells = (runs: Record<string, string>) => Object.entries(runs).flatMap(([runId, words]) => [
+  { key: `run:${runId}:a:1:tool:t1`, kind: "tool", text: `shell {"command":"${words} call"}` },
+  { key: `run:${runId}:a:2:t1`, kind: "echo", text: `${words} result` },
+]);
 
 describe.runIf(!!process.env.TEST_DATABASE_URL)("chat privacy", () => {
   let pool: pg.Pool, reader: pg.Pool, dir: string;
@@ -40,6 +52,12 @@ describe.runIf(!!process.env.TEST_DATABASE_URL)("chat privacy", () => {
     const archivePath = join(dir, `${run}.jsonl.zst`);
     await writeFile(archivePath, zstdCompressSync(raw));
     await storeSession(pool, { transcript: parseSession(raw, "dross", "rakazo:threads/thread")!, archivePath, sourceBytes: raw.length, sourceFingerprint: run });
+  }
+  async function saveTrace(admissions: { key: string; kind: string; text: string }[], day = "2026-12-01") {
+    const raw = trace(admissions, day);
+    const archivePath = join(dir, `trace-${day}-${admissions.length}.jsonl.zst`);
+    await writeFile(archivePath, zstdCompressSync(raw));
+    await storeSession(pool, { transcript: parseSession(raw, "dross", `/optmem/thread/admissions.jsonl#${day}`)!, archivePath, sourceBytes: raw.length, sourceFingerprint: archivePath });
   }
   beforeEach(async () => {
     const db = await freshDatabase("private_chat");
@@ -52,6 +70,7 @@ describe.runIf(!!process.env.TEST_DATABASE_URL)("chat privacy", () => {
       INSERT INTO public.runs VALUES ('retry','thread','owner');
       INSERT INTO memory.private(target,by) VALUES ('chat:turn:original','test')`);
     await save("original");
+    await saveTrace(shells({ original: "winterberry trace" }));
   });
   afterEach(async () => { await reader?.end(); await pool?.end(); if (dir) await rm(dir, { recursive: true, force: true }); });
 
@@ -69,6 +88,52 @@ describe.runIf(!!process.env.TEST_DATABASE_URL)("chat privacy", () => {
     expect((await reader.query("SELECT entry FROM memory.session_parts")).rows).toEqual([{ entry: "other" }]);
     expect((await reader.query("SELECT * FROM memory.session_parts_containing('winterberry')")).rows).toEqual([]);
     expect((await pool.query("SELECT message_id FROM memory.hidden_chat() WHERE message_id='future'")).rows).toHaveLength(1);
+  });
+
+  it("bug: a run's tool calls stayed searchable after the run was marked private; every mark that reaches the run hides them, and only them", async () => {
+    await saveTrace(shells({ original: "winterberry trace", public: "carnation trace" }));
+    const visible = async () => (await reader.query("SELECT entry FROM memory.session_parts WHERE session_id LIKE 'dr:thread@%' ORDER BY entry")).rows.map(row => row.entry);
+    expect(await visible()).toEqual(["public:a:1:tool:t1", "public:a:2:t1"]);
+    expect((await searchSessions(reader, { query: "carnation trace result", exact: true }, life)).results).toHaveLength(1);
+    await pool.query("DELETE FROM memory.private");
+    expect(await visible()).toEqual(["original:a:1:tool:t1", "original:a:2:t1", "public:a:1:tool:t1", "public:a:2:t1"]);
+    for (const target of ["session:dr:thread#reply", "session:dr:thread@2026-12-01#original:a:1:tool:t1", "chat:turn:original"]) {
+      await pool.query("INSERT INTO memory.private(target,by) VALUES ($1,'test')", [target]);
+      expect(await visible()).toEqual(["public:a:1:tool:t1", "public:a:2:t1"]);
+      expect((await searchSessions(reader, { query: "winterberry trace", exact: true }, life)).results).toEqual([]);
+      // A mark on the trace receipt reaches the run's messages too.
+      await expect(fetchSession(reader, pointer("reply"), undefined, life)).rejects.toThrow("No entry");
+      await pool.query("DELETE FROM memory.private WHERE target=$1", [target]);
+    }
+    await pool.query("INSERT INTO memory.private(target,by) VALUES ('session:dr:thread','test')");
+    expect(await visible()).toEqual([]);
+  });
+
+  it("bug: a private text copied into another run's tool result stayed readable; a result keeps only the ids it named and hides while any is private", async () => {
+    await pool.query("DELETE FROM memory.private");
+    await pool.query("INSERT INTO memory.items(id,source,ext_id,kind,thread,at,body,hash,origin) VALUES ('imessage:42','imessage','42','message','chat7',now(),'sorrel words','v','event')");
+    const named = JSON.stringify({ content: [{ type: "text", text: JSON.stringify({ results: [{ id: "imessage:42", chunk: "imessage:42#0", quote: "sorrel words" }, { id: "gmail:9" }] }) }] });
+    await saveTrace([
+      { key: "run:public:a:1:tool:t1", kind: "tool", text: 'brain_search {"query":"plants"}' },
+      { key: "run:public:a:2:t1", kind: "echo", text: named },
+      { key: "run:public:a:3:tool:t2", kind: "tool", text: 'connectors_execute_tool {"tool":"apple-messages.get_history"}' },
+      { key: "run:public:a:4:t2", kind: "echo", text: "sorrel words" },
+    ], "2026-12-02");
+    const result = "session:dr:thread@2026-12-02#public:a:2:t1";
+    expect((await reader.query("SELECT count(*)::int AS n FROM memory.session_parts WHERE text LIKE '%sorrel%'")).rows[0].n).toBe(0);
+    expect((await searchSessions(reader, { query: "imessage:42", exact: true }, life)).results.map(hit => hit.receipt)).toEqual([result]);
+    // Marks added after the result was stored, on the item or on its thread.
+    for (const target of ["imessage:42", "thread:imessage:chat7"]) {
+      await pool.query("INSERT INTO memory.private(target,by) VALUES ($1,'test')", [target]);
+      for (const db of [pool, reader]) {
+        expect((await searchSessions(db, { query: "gmail:9", exact: true }, life)).results).toEqual([]);
+        await expect(fetchSession(db, result, undefined, life)).rejects.toThrow("No entry");
+      }
+      expect((await reader.query("SELECT entry FROM memory.session_parts WHERE session_id='dr:thread@2026-12-02' ORDER BY entry")).rows.map(row => row.entry))
+        .toEqual(["public:a:1:tool:t1", "public:a:3:tool:t2", "public:a:4:t2"]);
+      await pool.query("DELETE FROM memory.private WHERE target=$1", [target]);
+    }
+    expect((await fetchSession(reader, result, undefined, life)).text).toContain("Ids returned: imessage:42 gmail:9");
   });
 
   it("never opens a session-marked raw chat copy or chunk in SQL or an explicit life search, but keeps ordinary item access", async () => {

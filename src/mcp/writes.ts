@@ -74,11 +74,13 @@ export function privateTarget(agent: Agent, id: string, item: { source: string; 
 async function targetOf(call: Call, id: string, thread: boolean): Promise<string> {
   const writer = writerOf(call);
   const personal = has(call.agent, "life") || has(call.agent, "archive");
-  const message = /^session:dr:([^#]+)#([^:]+)(?::.*)?$/.exec(id);
+  // A tool-trace receipt (session:dr:<thread>@<day>#<run>:…) names a run; a thread receipt names a message.
+  const message = /^session:dr:([^#@]+)(@[^#]+)?#([^:]+)(?::.*)?$/.exec(id);
   if (message) {
     if (!personal) throw new ScopeError("No session is available at that pointer.");
-    const { rows: [row] } = await writer.query("SELECT memory.chat_thread(null,$1) AS thread", [message[2]]);
-    if (row.thread !== message[1]) throw new ScopeError("No session is available at that pointer.");
+    const [, threadId, trace, key] = message;
+    const { rows: [row] } = await writer.query("SELECT memory.chat_thread($1,$2) AS thread", trace ? [key, null] : [null, key]);
+    if (row.thread !== threadId) throw new ScopeError("No session is available at that pointer.");
     return thread ? `session:dr:${row.thread}` : id;
   }
   if (id.startsWith("session:")) {
@@ -88,7 +90,9 @@ async function targetOf(call: Call, id: string, thread: boolean): Promise<string
     if (!session || (!personal && (session.scope === "life" || !has(call.agent, "work")))) {
       throw new ScopeError("No session is available at that pointer.");
     }
-    return id;
+    // A day of a Dross thread's tool calls (dr:<thread>@<day>) is part of that thread; its whole conversation is the thread.
+    const day = session.harness === "dross" ? /^dr:([^@]+)@/.exec(session.id) : null;
+    return thread && day ? `session:dr:${day[1]}` : id;
   }
   id = id.replace(/#\d+$/, "");
   const { rows: [item] } = await call.reader.query<{ source: string; thread: string | null; agent: string | null }>("SELECT source, thread, agent FROM memory.items WHERE id = $1", [id]);

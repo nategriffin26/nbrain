@@ -81,6 +81,15 @@ describe.runIf(!!process.env.TEST_DATABASE_URL)("memory_writer's grants", () => 
     expect(await WRITE_TOOLS.private!.run(call, { id: "session:scope-work", private: false })).toMatchObject({ private: false, changed: true });
     expect((await reader.query("SELECT id FROM memory.sessions WHERE id='scope-work'")).rows).toEqual([{ id: "scope-work" }]);
   });
+  it("bug: thread: true on a day of Dross tool calls hid only that day; it hides the whole conversation, and the day alone without the flag", async () => {
+    await admin.query(`INSERT INTO memory.sessions(id,root_id,parent_id,harness,original_path,archive_path,source_fingerprint,source_bytes,scope,prompt_count,part_count)
+      VALUES ('dr:th@2026-12-01','dr:th@2026-12-01','dr:th','dross','/synthetic/day','/synthetic/day.zst','test',0,'life',0,0)`);
+    const call: Call = { agent: life, reader, writer, local: true };
+    try {
+      expect(await WRITE_TOOLS.private!.run(call, { id: "session:dr:th@2026-12-01", thread: true })).toMatchObject({ target: "session:dr:th", private: true });
+      expect(await WRITE_TOOLS.private!.run(call, { id: "session:dr:th@2026-12-01" })).toMatchObject({ target: "session:dr:th@2026-12-01", private: true });
+    } finally { await admin.query("DELETE FROM memory.private; DELETE FROM memory.sessions WHERE id='dr:th@2026-12-01'"); }
+  });
   it("keeps a private run or message marked before indexing without granting direct access to chat tables", async () => {
     await admin.query(`CREATE TABLE public.messages (id text, "threadId" text,"runId" text);
       INSERT INTO public.messages VALUES ('ask','th','r'), ('response','th','r'), ('neighbor','th','ok')`);
@@ -91,6 +100,13 @@ describe.runIf(!!process.env.TEST_DATABASE_URL)("memory_writer's grants", () => 
       await expect(WRITE_TOOLS.private!.run({ ...call, agent: work }, { id: "chat:turn:r" })).rejects.toThrow(ScopeError);
       await expect(mark("session:dr:wrong#ask")).rejects.toThrow(ScopeError);
       await expect(mark("chat:turn:missing")).rejects.toThrow(ScopeError);
+      const receipt = "session:dr:th@2026-12-01#r:a:1:tool:t1";
+      await expect(mark("session:dr:wrong@2026-12-01#r:a:1:tool:t1")).rejects.toThrow(ScopeError);
+      await expect(mark("session:dr:th@2026-12-01#missing:a:1")).rejects.toThrow(ScopeError);
+      expect(await mark(receipt)).toMatchObject({ target: receipt, private: true });
+      expect((await reader.query("SELECT message_id,run_id FROM memory.hidden_chat() WHERE thread_id IS NULL ORDER BY 1,2")).rows)
+        .toEqual([{ message_id: "ask", run_id: null }, { message_id: "response", run_id: null }, { message_id: null, run_id: "r" }]);
+      expect(await mark(receipt, false)).toMatchObject({ private: false, changed: true });
       expect(await mark("session:dr:th#ask")).toMatchObject({ target: "session:dr:th#ask", private: true });
       expect(await mark("chat:turn:r")).toMatchObject({ target: "chat:turn:r", private: true });
       expect(await mark("chat:turn:r", false)).toMatchObject({ private: false, changed: true });

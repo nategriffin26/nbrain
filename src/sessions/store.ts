@@ -47,9 +47,9 @@ export async function storeSession(pool: Pool, archived: ArchivedSession): Promi
       WHERE id=$1`, [s.id, s.parentId]);
     await client.query("DELETE FROM memory.session_parts WHERE session_id=$1", [s.id]);
     for (let offset = 0; offset < parts.length; offset += 1000) {
-      await client.query(`INSERT INTO memory.session_parts (session_id,entry,ordinal,at,role,kind,tool,scope,text)
-        SELECT $1,x.entry,x.ordinal,x.at,x.role,x.kind,x.tool,x.scope,x.text
-        FROM jsonb_to_recordset($2::jsonb) AS x(entry text,ordinal integer,at timestamptz,role text,kind text,tool text,scope text,text text)`,
+      await client.query(`INSERT INTO memory.session_parts (session_id,entry,ordinal,at,role,kind,tool,scope,text,cites)
+        SELECT $1,x.entry,x.ordinal,x.at,x.role,x.kind,x.tool,x.scope,x.text,x.cites
+        FROM jsonb_to_recordset($2::jsonb) AS x(entry text,ordinal integer,at timestamptz,role text,kind text,tool text,scope text,text text,cites text[])`,
       [s.id, JSON.stringify(parts.slice(offset, offset + 1000))]);
     }
     await client.query("COMMIT");
