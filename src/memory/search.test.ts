@@ -157,6 +157,22 @@ describe.runIf(!!process.env.TEST_DATABASE_URL)("literal search and folded histo
     const org = await search(pool, { query: "cerulean", person: "Forge", exact: true });
     expect(org.results.map(hit => hit.id)).toEqual(["text-two"]);
   });
+
+  it("bug: the owner's message in a bot chat turn (stored as the bot's) matched no owner person filter", async () => {
+    // A chat turn is one item: the owner's message, then the bot's answer, sent as the bot.
+    await pool.query(`INSERT INTO memory.items(id,source,kind,at,title,body,thread,sender,hash,origin) VALUES
+      ('chat:asked','chat','message','2026-01-06T12:00:00Z','Bot','Alex: saffron kiln plans\n\nBot: noted','dr-1','Bot','fixture','event'),
+      ('chat:again','chat','message','2026-01-06T13:00:00Z','Bot','Bot: done\n\nalex example: saffron kiln again','dr-1','Bot','fixture','event'),
+      ('chat:report','chat','message','2026-01-06T14:00:00Z','Bot','Bot: saffron kiln report. Alex: asked earlier','dr-1','Bot','fixture','event')`);
+    try {
+      const found = await search(pool, { query: "saffron kiln", exact: true, person: "Alex", source: ["chat"] });
+      expect(found.results.map(hit => hit.id)).toEqual(["chat:again", "chat:asked"]);
+      const daily = await changes(pool, { since: "2026-01-06", person: "Alex", source: ["chat"] }, new Date("2026-01-07"));
+      expect(daily.counts).toEqual({ chat: 2 });
+    } finally {
+      await pool.query("DELETE FROM memory.items WHERE source = 'chat'");
+    }
+  });
   afterAll(async () => { await pool?.end(); });
 
   it.each(["", " ", "\t\r\n"])("does not treat blank exact query %j as strong evidence", async query => {

@@ -87,9 +87,15 @@ export function currentSql(alias: string): string {
   return `NOT EXISTS (SELECT 1 FROM memory.records r WHERE r.id = ${alias}.id AND r.superseded_by IS NOT NULL)`;
 }
 
-/** Sent mail and texts need not have a sender link. Being a recipient isn't evidence of authorship. */
-export function personSql(alias: string, people: Person[], add: (ids: string[]) => string): string {
-  if (people[0]?.kind === "self") return `${alias}.from_me`;
+/** Sent mail and texts need not have a sender link. Being a recipient isn't evidence of authorship. A bot chat turn is one
+ *  item sent as the bot, holding the owner's message ("Alex: …" at its start or after a blank line, as curator.ts
+ *  ownerTurns reads it) and the bot's answer, so the owner's turns are matched by that label. */
+export function personSql(alias: string, people: Person[], add: (value: string | string[]) => string): string {
+  const [first] = people;
+  if (first?.kind === "self") {
+    const names = [...new Set([first.name, ...first.aliases, OWNER.name])].map(name => name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+    return `(${alias}.from_me OR (${alias}.source = 'chat' AND ${alias}.body ~* ${add(`(^|\\n\\n)(${names.join("|")}): `)}::text))`;
+  }
   const ids = add(people.map(person => person.id));
   return `EXISTS (SELECT 1 FROM memory.item_people r JOIN memory.people p ON p.id = r.person_id WHERE r.item_id = ${alias}.id AND r.person_id = ANY(${ids}) AND NOT (r.role = 'sender' AND p.kind = 'person' AND ${alias}.source = 'imessage' AND ${alias}.sender ~ '^[0-9]{1,6}$'))`;
 }
