@@ -46,8 +46,9 @@ async function newBookmarks(user: string, isKnown: (id: string) => Promise<boole
     for (const post of (Array.isArray(page.data) ? page.data : []).map(object)) {
       const id = String(post.id);
       const note = object(post.note_tweet).text;
+      // A post id carries its own time (ms since X's epoch, above bit 22) when the list leaves created_at out.
       const at = Date.parse(String(post.created_at));
-      const mark = { id, at: Number.isFinite(at) ? at : Date.now(), handle: users.get(String(post.author_id)) ?? "", text: fromX(typeof note === "string" ? note : String(post.text ?? "")) };
+      const mark = { id, at: Number.isFinite(at) ? at : Number((BigInt(id) >> 22n) + 1288834974657n), handle: users.get(String(post.author_id)) ?? "", text: fromX(typeof note === "string" ? note : String(post.text ?? "")) };
       if (await isKnown(id)) return { fresh, boundary: mark };
       fresh.push(mark);
     }
@@ -57,7 +58,9 @@ async function newBookmarks(user: string, isKnown: (id: string) => Promise<boole
   }
 }
 
-const seedEvent = (mark: Bookmark) => ({ kind: "x.bookmark" as const, source: SOURCE, external_id: mark.id, at: Date.now(), title: `@${mark.handle}`, body: mark.text, url: `https://x.com/${mark.handle || "i"}/status/${mark.id}`, data: { seed: true }, route: "drop" as const });
+/** An item is the post, so it is dated when it was posted. X gives no bookmark time: `bookmark_found_at` is the read
+ *  that first listed the bookmark, so it was made between the read before and that one. */
+const seedEvent = (mark: Bookmark) => ({ kind: "x.bookmark" as const, source: SOURCE, external_id: mark.id, at: mark.at, title: `@${mark.handle}`, body: mark.text, url: `https://x.com/${mark.handle || "i"}/status/${mark.id}`, data: { seed: true, bookmark_found_at: new Date(Date.now()).toISOString() }, route: "drop" as const });
 
 export async function pollX(pool: Pool): Promise<void> {
   await guarded(pool, SOURCE, async () => {
@@ -74,7 +77,7 @@ export async function pollX(pool: Pool): Promise<void> {
         // With the bookmark list's own text as the fallback, a post FxTwitter can't read still arrives (as that text).
         const hydrated = await hydrateBookmark(deps, { id: mark.id, handle: mark.handle, text: mark.text, at: mark.at });
         if ("failed" in hydrated) throw new Error(`hydrating ${mark.id}: ${hydrated.failed}`);
-        await insertEvent(pool, { kind: "x.bookmark", source: SOURCE, external_id: mark.id, at: Date.now(), title: hydrated.title, body: hydrated.body, url: hydrated.url, data: hydrated.data });
+        await insertEvent(pool, { kind: "x.bookmark", source: SOURCE, external_id: mark.id, at: hydrated.at, title: hydrated.title, body: hydrated.body, url: hydrated.url, data: { ...hydrated.data, bookmark_found_at: new Date(Date.now()).toISOString() } });
       }
     }
     await cursorOk(pool, SOURCE);
