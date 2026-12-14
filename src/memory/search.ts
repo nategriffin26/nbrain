@@ -84,27 +84,31 @@ class Sql {
 }
 
 /** Apply this to every path that can expose an item, including conversation neighbours and record provenance. `unseen`:
- *  a parameter holding the two id sets below, read once for a whole search (`unseenIds`), in place of the calls. */
-export function visibleSql(alias: string, privateItems = false, unseen?: string): string {
-  const allowed = unseen ? `${alias}.id <> ALL(${unseen}::text[])`
-    : `${alias}.id NOT IN (SELECT memory.restricted_items())${privateItems ? "" : ` AND ${alias}.id NOT IN (SELECT memory.hidden_sources())`}`;
+ *  the parameter holding one of the two id sets below, read once for a whole search (`unseenIds`), in place of the call. */
+export function visibleSql(alias: string, privateItems = false, unseen?: (set: keyof Unseen) => string): string {
+  const from = (set: keyof Unseen, call: string) => unseen ? `SELECT unnest(${unseen(set)}::text[])` : `SELECT ${call}`;
+  const allowed = `${alias}.id NOT IN (${from("restricted", "memory.restricted_items()")})`;
   if (privateItems) return allowed;
-  return `${allowed}
+  return `${allowed} AND ${alias}.id NOT IN (${from("hidden", "memory.hidden_sources()")})
     AND NOT EXISTS (SELECT 1 FROM memory.private v WHERE v.target = 'thread:' || ${alias}.source || ':' || ${alias}.thread OR v.target = 'session:' || CASE WHEN ${alias}.source = 'chat' THEN 'dr:' ELSE '' END || ${alias}.thread)`;
 }
 
-/** visibleSql's id sets, read once for one search: memory.restricted_items() and, unless private items are let in,
- *  memory.hidden_sources(). Each costs ~0.1 s in every statement that calls it (memory.hidden_session_ids, live), and
- *  memory-mcp's reader also pays restricted_items() in the row policy of every table it reads. A null in either set
- *  hides everything under `<> ALL` exactly as under `NOT IN`. */
-async function unseenIds(pool: Pool, privateItems = false): Promise<(string | null)[]> {
-  const { rows } = await pool.query<{ id: string | null }>(`SELECT memory.restricted_items() AS id${privateItems ? "" : " UNION SELECT memory.hidden_sources()"}`);
-  return rows.map(row => row.id);
+/** visibleSql's id sets: memory.restricted_items() and memory.hidden_sources(). */
+interface Unseen { restricted: (string | null)[]; hidden: (string | null)[] }
+
+/** visibleSql's id sets, read once for one search (hidden only when private items stay out). Each call costs ~0.1 s in
+ *  every statement that makes it (memory.hidden_session_ids, live), and memory-mcp's reader also pays
+ *  restricted_items() in the row policy of every table it reads. The search keeps the same NOT IN subqueries over them,
+ *  so the planner sees the same shapes and estimates and picks the same plans. */
+async function unseenIds(pool: Pool, privateItems = false): Promise<Unseen> {
+  const { rows: [sets] } = await pool.query<Unseen>(`SELECT ARRAY(SELECT memory.restricted_items()) AS restricted,
+    ${privateItems ? "'{}'::text[]" : "ARRAY(SELECT memory.hidden_sources())"} AS hidden`);
+  return sets!;
 }
 
 /** What one search may show beyond its filters: verification codes only when the query asks for one (`codes`), and
- *  none of `unseen` (unseenIds). */
-interface Shows { codes: boolean; unseen: (string | null)[] }
+ *  none of `unseen`. */
+interface Shows { codes: boolean; unseen: Unseen }
 
 /** Superseded typed records remain fetchable history, not current search or changes results. */
 export function currentSql(alias: string): string {
@@ -420,7 +424,7 @@ export async function search(pool: Pool, input: SearchInput, now = new Date()): 
   if (nobody && !outside) return { results: [], nothing_strong: true, ...resolved, ms: Date.now() - started, channels: {} };
   const scope = (filtered: boolean): Scope => {
     const sql = new Sql();
-    const clauses = [...eligibleSql("i", input, includeCodes, sql), visibleSql("i", input.private, sql.add(unseen))];
+    const clauses = [...eligibleSql("i", input, includeCodes, sql), visibleSql("i", input.private, set => sql.add(unseen[set]))];
     if (input.cards) {
       const card = ["card.item_id = i.id"];
       if (input.cards.kind) card.push(`card.kind = ${sql.add(input.cards.kind)}`);
@@ -728,7 +732,7 @@ interface Line { id: string; at: Date; who: string; body: string }
 const LINE = `m.id, m.at, m.body, CASE WHEN m.from_me THEN ${OWNER_SQL} ELSE coalesce((SELECT p.name FROM memory.item_people r JOIN memory.people p ON p.id = r.person_id WHERE r.item_id = m.id AND r.role = 'sender' AND NOT (p.kind = 'person' AND m.source = 'imessage' AND m.sender ~ '^[0-9]{1,6}$') LIMIT 1), m.sender_name, m.sender, '') END AS who`;
 
 function neighborFilter(input: Pick<SearchInput, "reach" | "private">, params: unknown[], shows?: Shows) {
-  const conditions = [visibleSql("m", input.private, shows && `$${params.push(shows.unseen)}`)];
+  const conditions = [visibleSql("m", input.private, shows && (set => `$${params.push(shows.unseen[set])}`))];
   if (shows && !shows.codes) conditions.push(withoutCodes("m"));
   if (input.reach) conditions.push(reachSql("m", `$${params.push(input.reach.sources)}`, `$${params.push(input.reach.agent)}`));
   return conditions.join(" AND ");
