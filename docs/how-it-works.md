@@ -17,7 +17,9 @@ Connectors run only when named in `CONNECTORS`. Each keeps its position in `brai
 | `omp` | Typed turns and worker launches in top-level omp sessions, each with the answer that closed it. Launches appear as `Worker brief`, without the launcher's appended notes and reporting instructions. | 5 min |
 | `sessions` | Full transcripts and nested subagents from omp, Claude Code, Codex, opencode and Dross threads | 5 min |
 
-Each X bookmark is hydrated from free sources: the post, its thread and parents, quotes, the article, replies, linked pages (through the rendering page reader, `PAGE_READER`) and a model's description of each image.
+Each X bookmark is hydrated from free sources: the post, its thread and parents, quotes, the article, replies, linked pages (through the rendering page reader, `PAGE_READER`) and a model's description of each image. It is dated by its post; X gives no bookmark time, so `bookmark_found_at` records the read that first listed it.
+
+Bookmarks and all-day events stored by older versions need one repair after updating: `PGTZ="$TZ" psql "$DATABASE_URL" -1 -v ON_ERROR_STOP=1 -f bin/repair-times.sql`. It dates each bookmark by its post, ends each all-day event when the day after its last day starts, and has the indexer read every calendar event again. Running it twice changes nothing.
 
 These arrive without a connector:
 
