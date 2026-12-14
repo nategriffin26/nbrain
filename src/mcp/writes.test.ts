@@ -61,12 +61,11 @@ describe.runIf(!!process.env.TEST_DATABASE_URL)("memory_writer's grants", () => 
     expect(await WRITE_TOOLS.remember!.run(call, { text: "Prefers short replies." })).toMatchObject({ kept: false, id: first.id });
     expect(await WRITE_TOOLS.private!.run(call, { id: first.id })).toMatchObject({ target: first.id, private: true, changed: true });
     expect(await WRITE_TOOLS.private!.run(call, { id: first.id, private: false })).toMatchObject({ target: first.id, private: false, changed: true });
-    expect(await WRITE_TOOLS.correct!.run(call, { id: first.id, text: "It was long replies." })).toMatchObject({ kept: true });
     await admin.query("INSERT INTO memory.cards (id, item_id, kind, what, why, model, hash, at) VALUES ('card:' || $1, $1, 'tool', 'w', 'y', 'm', 'h', now())", [first.id]);
     await LIBRARY_TOOLS.library_mark!.run(call, { id: `card:${first.id}`, status: "tried", note: "worked" });
     await expect(LIBRARY_TOOLS.library_mark!.run(call, { id: "card:none", status: "tried", note: "x" })).rejects.toThrow(/No card/);
-    const { rows } = await admin.query("SELECT (SELECT count(*)::int FROM memory.items) AS items, (SELECT count(*)::int FROM memory.private) AS private, (SELECT text FROM memory.corrections) AS correction, (SELECT status FROM memory.cards) AS status");
-    expect(rows[0]).toEqual({ items: 1, private: 0, correction: "It was long replies.", status: "tried" });
+    const { rows } = await admin.query("SELECT (SELECT count(*)::int FROM memory.items) AS items, (SELECT count(*)::int FROM memory.private) AS private, (SELECT status FROM memory.cards) AS status");
+    expect(rows[0]).toEqual({ items: 1, private: 0, status: "tried" });
   }, 60_000);
   it("can unmark a private session without granting the writer access to transcript content", async () => {
     await admin.query(`INSERT INTO memory.sessions(id,root_id,harness,original_path,archive_path,source_fingerprint,source_bytes,scope,prompt_count,part_count)

@@ -1,13 +1,12 @@
 // The memory tools' public contract (names, descriptions, inputs) every connected agent sees. Bots call them by name:
 // add tools freely; renaming one or changing its inputs breaks them. The set, by layer:
-//   brief                       start of a task: the rules for this work, where the project stands, what to load
 //   search, fetch, changes, sql the record, verbatim (search and fetch are also the shape ChatGPT deep research calls)
 //   person                      who someone is
 //   library, library_mark       tools, techniques, references and reads the owner kept, and what came of trying them
-//   save, remember, correct, private   writes: keep a thing, leave a note, fix what is wrong, keep something out
+//   save, remember, private     writes: keep a thing, leave a note, keep something out
 //   skill_get, skill_save       how a kind of work is done and how things look
 import * as z from "zod";
-import { OWNER, PROFILE_ON, ZONE } from "../config.js";
+import { OWNER, ZONE } from "../config.js";
 import { WORK_SOURCES } from "./types.js";
 
 const O = OWNER.name;
@@ -22,14 +21,6 @@ const SOURCES = z.preprocess(value => typeof value === "string" ? [value] : valu
 const PERSON = z.string().optional().describe(`A contact name or ID. Use ${O} for messages ${OWNER.they} sent.`);
 
 export const MCP_TOOLS = {
-  brief: {
-    description:
-      `Start here, once per task. A short brief on ${O} for the work in hand: the rules ${OWNER.they} set for this kind of work, where the project stands now, and up to three skills or library cards worth loading. Pass the task in a sentence (or the request as given) and the project when there is one. Then search for specifics.`,
-    input: z.object({
-      task: z.string().min(3).max(2000).describe("What you are about to do, in a sentence, or the request as given"),
-      project: z.string().max(200).optional().describe('The project, repo directory or desk, e.g. "nbrain" or "~/Projects/nbrain"'),
-    }),
-  },
   search: {
     description:
       `Search ${OS} record: texts, mail, records, calendar, bookmarks, saves, research, chats, coding turns, notes and skills. Pass a result's chunk to fetch to open its quote before citing it. Weak results share words or meaning but may not answer. nothing_strong means no strong answer was found. Open coding hits even when weak: a short turn cannot establish whether the full session answers. Use session_search for transcripts, sessions for a complete time window. folded lists related items oldest first. exact: true matches literally, case-insensitive, newest first. Filters: person, source, from/to (YYYY-MM-DD or ISO).`,
@@ -66,7 +57,7 @@ export const MCP_TOOLS = {
   },
   fetch: {
     description:
-      `Pass the search result's chunk as id to open its quote. For the whole document, use its id with page (zero-based). Open a full session (session:<id>) or the selected entry (session:<id>#<entry>); ${PROFILE_ON ? `a library card (card:…); ${OS} profile (profile); or now` : "or a library card (card:…)"}. Sessions render prompts and answers in full, tool calls on one line and tool results' first line, in 8 KB pages. A selected tool result expands to its indexed 2 KB. Private sessions cannot be opened.`,
+      `Pass the search result's chunk as id to open its quote. For the whole document, use its id with page (zero-based). Open a full session (session:<id>) or the selected entry (session:<id>#<entry>); or a library card (card:…). Sessions render prompts and answers in full, tool calls on one line and tool results' first line, in 8 KB pages. A selected tool result expands to its indexed 2 KB. Private sessions cannot be opened.`,
     input: z.object({ id: z.string(), page: z.number().optional(), private: z.boolean().optional().describe(`Open something ${O} marked private; only when ${OWNER.they} asks about it`) }),
   },
   citations: {
@@ -112,7 +103,7 @@ export const MCP_TOOLS = {
   },
   library_mark: {
     description:
-      `Record what came of using a library card for ${O}: tried, adopted or dropped, with one line on why. The weekly digest and later briefs read it.`,
+      `Record what came of using a library card for ${O}: tried, adopted or dropped, with one line on why. The weekly digest reads it.`,
     input: z.object({
       id: z.string().describe("The card id, card:…"),
       status: z.enum(["tried", "adopted", "dropped"]),
@@ -133,18 +124,10 @@ export const MCP_TOOLS = {
   },
   remember: {
     description:
-      `Leave a note in ${OS} brain, signed with your agent's name: something ${O} said about how ${OWNER.they} works or what ${OWNER.they} wants, or a fact about ${OWNER.their} life that came up. Quote ${OWNER.them} where you can. Searchable at once (source note)${PROFILE_ON ? `; each night the curator moves what ${O} said into ${OWNER.their} profile. When something the brain told you is wrong, use correct instead.` : "."}`,
+      `Leave a note in ${OS} brain, signed with your agent's name: something ${O} said about how ${OWNER.they} works or what ${OWNER.they} wants, or a fact about ${OWNER.their} life that came up. Quote ${OWNER.them} where you can. Searchable at once (source note).`,
     input: z.object({
       text: z.string().min(3).max(1000).describe(`One self-contained statement with absolute dates; quote ${O} where you can`),
       about: z.string().max(100).optional().describe("A person, project or topic"),
-    }),
-  },
-  correct: {
-    description:
-      `Fix something the brain has wrong: a line of ${OS} profile or brief, a record (a bill, order or appointment read wrongly), a library card, or what it says is going on now. Say what is wrong and what is right, in ${OS} words when ${OWNER.they} said it. Applied within a minute: the next brief carries it and nothing overwrites it later. To undo a profile change from the weekly list, pass its id and say undo.`,
-    input: z.object({
-      text: z.string().min(3).max(2000).describe("What is wrong and what is right"),
-      id: z.string().max(300).optional().describe("What it is about, when known: a record, card, item or profile change id"),
     }),
   },
   private: {

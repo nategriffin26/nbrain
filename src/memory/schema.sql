@@ -214,23 +214,11 @@ create table if not exists memory.profile (
 );
 
 -- What the owner marked private (the `private` tool): an item id, or a whole thread as thread:<source>:<thread>. Search,
--- briefs, the library and every derived layer leave it out; a life-scope search asking for private finds it. Deleting the
--- row undoes it.
+-- the library and every derived layer leave it out; a life-scope search asking for private finds it. Deleting the row
+-- undoes it.
 create table if not exists memory.private (
 	target text primary key,
 	why text,
-	by text not null,
-	at timestamptz not null default now()
-);
-
--- Corrections an agent passed on (the `correct` tool): what is wrong and what is right, about a record, card, item or
--- profile change when known. The curator applies each within a minute (records.superseded_by = 'correction:<id>', a
--- card rewritten, profile lines closed and added with this as their source); a line sourced to a correction changes only
--- by a later correction.
-create table if not exists memory.corrections (
-	id bigserial primary key,
-	target text,
-	text text not null,
 	by text not null,
 	at timestamptz not null default now()
 );
@@ -581,14 +569,14 @@ revoke execute on function memory.session_parts_containing(text) from public;
 
 -- memory-mcp's writer role, when it exists (`nbrain init` creates it with its password; memory_reader, the read-only role
 -- memory_ro logs in through, is created and granted by records.ts prepareReader): memory_writer may INSERT a note
--- (memory.items/chunks), a capture (brain.events) or a correction, mark and unmark private, and set a card's status, so
--- sql, remember and the other writes can never reach anything else. It is never a member of memory_reader (that would
+-- (memory.items/chunks) or a capture (brain.events), mark and unmark private, and set a card's status, so sql, remember
+-- and the other writes can never reach anything else. It is never a member of memory_reader (that would
 -- let it read every table); an install that made it one has that taken back here.
 do $$ begin
 	if exists (select from pg_roles where rolname = 'memory_writer') then
 		grant usage on schema memory, brain to memory_writer;
-		grant insert on memory.items, memory.chunks, brain.events, memory.corrections to memory_writer;
-		grant usage on sequence memory.chunks_id_seq, memory.corrections_id_seq to memory_writer;
+		grant insert on memory.items, memory.chunks, brain.events to memory_writer;
+		grant usage on sequence memory.chunks_id_seq to memory_writer;
 		grant usage on all sequences in schema brain to memory_writer;
 		grant select, insert, delete on memory.private to memory_writer;
 		grant select (id, scope, harness) on memory.sessions to memory_writer;

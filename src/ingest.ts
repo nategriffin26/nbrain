@@ -1,9 +1,8 @@
 // The brain's one ingest process. Connectors read their sources into brain.events (Gmail, iMessage and Calendar through
 // Executor, X bookmarks through xurl; only those named in CONNECTORS run); memory_events indexes events into
-// memory.items/chunks; records and library cards follow, and while the profile layer is on (BRAIN_PROFILE) the curator,
-// now.md and the Sunday message. Each loop runs on its
-// own schedule and never overlaps itself; a failed run is logged and tried again at the next tick (connectors also record
-// the failure on their brain.cursors row).
+// memory.items/chunks; records, library cards and the Sunday message follow. Each loop runs on its own schedule and never
+// overlaps itself; a failed run is logged and tried again at the next tick (connectors also record the failure on their
+// brain.cursors row).
 import { readFile } from "node:fs/promises";
 import pg from "pg";
 import { pollCalendar } from "./connectors/calendar.js";
@@ -11,17 +10,15 @@ import { pollGmail } from "./connectors/gmail.js";
 import { pollMessages } from "./connectors/messages.js";
 import { pollOmp } from "./connectors/omp.js";
 import { pollX } from "./connectors/x.js";
-import { applyCorrections, nightly } from "./curator.js";
 import { captureCards } from "./library/capture.js";
 import { triageCards } from "./library/cards.js";
 import { indexEvents } from "./memory/events.js";
 import { indexPages } from "./memory/pages.js";
 import { extractRecords, prepareReader } from "./memory/records.js";
-import { writeNow } from "./now.js";
 import { indexSkills } from "./skills/indexer.js";
 import { slots } from "./time.js";
 import { weeklyTick } from "./weekly.js";
-import { PROFILE_ON, SESSION_ARCHIVE } from "./config.js";
+import { SESSION_ARCHIVE } from "./config.js";
 import { ingestSessions } from "./sessions/store.js";
 
 const MINUTE = 60_000;
@@ -34,9 +31,6 @@ interface Loop { name: string; every: number; run: () => Promise<unknown> }
 
 /** X bookmarks cost per post read: twice a day (checked each minute, read once per slot). */
 const xDue = slots(["06:45", "17:45"]);
-/** The curator reads the owner's words once a night; now.md is rewritten each morning before the day starts. */
-const curatorDue = slots(["03:30"]);
-const nowDue = slots(["05:30"]);
 const connectors = new Set((process.env.CONNECTORS ?? "").split(",").map(name => name.trim()).filter(Boolean));
 
 const LOOPS: Loop[] = [
@@ -58,16 +52,8 @@ LOOPS.push(
   { name: "memory_skills", every: MINUTE, run: () => indexSkills(pool) },
   // agents' own pages (AGENT_PAGES): a page rewritten or deleted is searchable as it now stands within a minute
   { name: "memory_pages", every: MINUTE, run: () => indexPages(pool) },
+  { name: "weekly", every: 10 * MINUTE, run: () => weeklyTick(pool) },
 );
-// The profile layer (PROFILE_ON): corrections and private marks into the profile, the curator's nightly pass and now.md.
-if (PROFILE_ON) LOOPS.push(
-  // corrections land within a minute: the next brief carries them
-  { name: "curator_corrections", every: MINUTE, run: () => applyCorrections(pool) },
-  { name: "curator_nightly", every: MINUTE, run: async () => { if (curatorDue()) await nightly(pool); } },
-  { name: "now", every: MINUTE, run: async () => { if (nowDue()) await writeNow(pool); } },
-);
-// The Sunday message runs in both modes; records only, it leaves out the profile changes.
-LOOPS.push({ name: "weekly", every: 10 * MINUTE, run: () => weeklyTick(pool) });
 
 const timers = new Map<Loop, NodeJS.Timeout>();
 let stopping = false;

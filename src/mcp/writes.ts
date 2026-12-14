@@ -1,6 +1,6 @@
-// The writes an agent makes through memory-mcp, as memory_writer (INSERT on items/chunks/corrections, select/insert/delete
-// on private, nothing else; what a write needs to read, it reads through the reader): remember leaves a note, correct
-// passes on what is wrong, private keeps something out. Each is signed with the token's signer, never a name the caller gives.
+// The writes an agent makes through memory-mcp, as memory_writer (INSERT on items/chunks, select/insert/delete on private,
+// nothing else; what a write needs to read, it reads through the reader): remember leaves a note, private keeps something
+// out. Each is signed with the token's signer, never a name the caller gives.
 import { randomBytes } from "node:crypto";
 import type { Pool } from "pg";
 import { MCP_TOOLS } from "./contract.js";
@@ -47,19 +47,6 @@ async function remember(call: Call, args: Record<string, unknown>) {
   } finally {
     client.release();
   }
-}
-
-/** A correction for the curator; nextval first, since memory_writer may not read the row back. */
-async function correct(call: Call, args: Record<string, unknown>) {
-  const writer = writerOf(call);
-  const target = clean(args.id);
-  const { rows } = await writer.query<{ id: string }>("SELECT nextval('memory.corrections_id_seq') AS id");
-  const id = rows[0]!.id;
-  await writer.query("INSERT INTO memory.corrections (id, target, text, by) VALUES ($1, $2, $3, $4)", [id, target || null, clean(args.text), call.agent.signer]);
-  return {
-    kept: true, id: `correction:${id}`,
-    next: "The curator applies it within a minute: the wrong profile line is closed and the right one added, a record is retracted or a card rewritten. The next brief carries it, and only a later correction changes it.",
-  };
 }
 
 /** What `private` stores for an item: the item, or its whole thread as thread:<source>:<thread>. An item this token may not
@@ -114,6 +101,5 @@ async function markPrivate(call: Call, args: Record<string, unknown>) {
 
 export const WRITE_TOOLS: Record<string, Tool> = {
   remember: { ...MCP_TOOLS.remember, scopes: ["write"], write: true, run: remember },
-  correct: { ...MCP_TOOLS.correct, scopes: ["write"], write: true, run: correct },
   private: { ...MCP_TOOLS.private, scopes: ["write"], write: true, run: markPrivate },
 };

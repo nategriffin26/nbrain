@@ -4,13 +4,13 @@ memory-mcp serves one MCP endpoint, `http://127.0.0.1:8830/mcp` (Streamable HTTP
 
 ## What each client gets
 
-| Client | Connects through | The brief |
+| Client | Connects through | Starts from |
 |---|---|---|
-| omp, Claude Code, Cursor | `nbrain connect omp`, `claude-code` or `cursor`: HTTP | The server's instructions tell the agent to call `brief` first |
+| omp, Claude Code, Cursor | `nbrain connect omp`, `claude-code` or `cursor`: HTTP | The server's instructions: read `ASSISTANT_MEMORY` when set, then search and fetch |
 | Codex, Claude Desktop | `nbrain connect codex` or `claude-desktop`: the stdio relay | The same |
 | ChatGPT, claude.ai | A custom connector through the [OAuth door](#oauth-for-cloud-chat-apps) | The same; ChatGPT deep research calls `search` and `fetch` |
 
-Every client also gets the skills catalog in the server's instructions, every skill file as a `skill://` resource and the MCP Skills extension. A host that loads MCP prompts gets the brief as the `about-<owner>` prompt too. No client gets a brief pushed in before the agent asks: on ten real tasks, sessions that called `brief` themselves beat sessions handed one at the start in 7 and lost 1 (blind judge, both orders).
+Every client also gets the skills catalog in the server's instructions, every skill file as a `skill://` resource and the MCP Skills extension.
 
 ## nbrain connect
 
@@ -109,10 +109,10 @@ For a client on another machine, run it with `--remote` on the brain's machine a
 
 | Scope | Grants |
 |---|---|
-| `work` | `brief`, `search`, `fetch`, `changes`, `library` and `skill_get`, over the work profile files, now's project blocks, X bookmarks, saved pages, research notes, skills and coding sessions |
-| `life` | The same tools plus `person`, over `life.md`, now's Life block and every source, including mail, texts, calendar, records, chats and notes, and private items when asked |
+| `work` | `search`, `sessions`, `session_search`, `fetch`, `changes`, `library` and `skill_get`, over X bookmarks, saved pages, research notes, skills and coding sessions |
+| `life` | The same tools plus `person`, over every source, including mail, texts, calendar, records, chats and notes, and private items when asked |
 | `archive` | `sql` (read-only SQL over schema `memory`) and `fetch` of any item |
-| `write` | `save`, `remember`, `correct`, `private`, `library_mark` and `skill_save` |
+| `write` | `save`, `remember`, `private`, `library_mark` and `skill_save` |
 
 Give each agent the least it needs:
 

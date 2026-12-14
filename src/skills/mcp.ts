@@ -2,7 +2,7 @@
 // - tools skill_get / skill_save, which every host can call;
 // - every skill file as a skill:// resource (resources/list shows each SKILL.md; the template reads any file);
 // - the MCP Skills extension (io.modelcontextprotocol/skills, SEP-2640): skills/list and skills/get with digest manifests;
-// - a short catalog in the server instructions, and up to three nearest the task in the brief (src/brief.ts).
+// - a short catalog in the server instructions.
 import { isAbsolute } from "node:path";
 import { type McpServer, ResourceTemplate } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";

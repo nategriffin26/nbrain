@@ -1,7 +1,7 @@
 {
   "name": "nbrain",
   "version": "0.1.0",
-  "description": "A personal second brain every agent shares: your mail, texts, sessions and saved pages, a curated profile, and skills and styles distilled from finished work, behind one MCP server.",
+  "description": "A personal second brain every agent shares: your mail, texts, sessions and saved pages, a library of what you kept, and skills and styles distilled from finished work, behind one MCP server.",
   "license": "MIT",
   "private": true,
   "bin": {

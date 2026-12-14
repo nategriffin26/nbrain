@@ -1,5 +1,5 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="480" height="614" viewBox="0 0 480 614" role="img" aria-label="How nbrain works. Mail, texts and calendar, X bookmarks, coding sessions, bot chats, saves and research notes flow into the record, kept verbatim in Postgres with hybrid search. From the record nbrain keeps three smaller layers: the profile, sourced lines that change only from your own words; now, rewritten each morning; and the library, a card per bookmark or save. A brief is cut from them for each task. One MCP server gives each client (your bots, omp, Claude Code, Codex, claude.ai, ChatGPT), with its own scopes, the brief and direct search, fetch, changes and sql over the record.">
-<title>How nbrain works. Mail, texts and calendar, X bookmarks, coding sessions, bot chats, saves and research notes flow into the record, kept verbatim in Postgres with hybrid search. From the record nbrain keeps three smaller layers: the profile, sourced lines that change only from your own words; now, rewritten each morning; and the library, a card per bookmark or save. A brief is cut from them for each task. One MCP server gives each client (your bots, omp, Claude Code, Codex, claude.ai, ChatGPT), with its own scopes, the brief and direct search, fetch, changes and sql over the record.</title>
+<svg xmlns="http://www.w3.org/2000/svg" width="480" height="500" viewBox="0 0 480 500" role="img" aria-label="How nbrain works. Mail, texts and calendar, X bookmarks, coding sessions, bot chats, saves and research notes flow into the record, kept verbatim in Postgres with hybrid search. From the record nbrain keeps the library, a card per bookmark or save. One MCP server gives each client (your bots, omp, Claude Code, Codex, claude.ai, ChatGPT), with its own scopes, search, fetch, changes and sql over the record.">
+<title>How nbrain works. Mail, texts and calendar, X bookmarks, coding sessions, bot chats, saves and research notes flow into the record, kept verbatim in Postgres with hybrid search. From the record nbrain keeps the library, a card per bookmark or save. One MCP server gives each client (your bots, omp, Claude Code, Codex, claude.ai, ChatGPT), with its own scopes, search, fetch, changes and sql over the record.</title>
 <style>
 text{font-family:system-ui,-apple-system,'Segoe UI',sans-serif}
 .h{font-size:14px;font-weight:600;fill:#3c465c}
@@ -13,13 +13,13 @@ text{font-family:system-ui,-apple-system,'Segoe UI',sans-serif}
 .dot{fill:#3c465c}
 .adot{fill:#2855ef}
 .halo{fill:rgba(40,85,239,.16)}
-@keyframes flow{0%{transform:translateY(0);opacity:0}6%{opacity:1}94%{opacity:1}100%{transform:translateY(524px);opacity:0}}
+@keyframes flow{0%{transform:translateY(0);opacity:0}6%{opacity:1}94%{opacity:1}100%{transform:translateY(410px);opacity:0}}
 .p{animation:flow 12s linear infinite;opacity:0}
 .p1{animation-delay:-4s}
 .p2{animation-delay:-8s}
 @media (prefers-reduced-motion:reduce){.p{animation:none;display:none}}
 </style>
-<path class="sp" d="M12.5 61V585"/>
+<path class="sp" d="M12.5 61V471"/>
 <path class="sp" d="M12.5 61H31"/>
 <path class="hl" d="M50 80H480"/>
 <path class="sp" d="M12.5 99H31"/>
@@ -30,17 +30,14 @@ text{font-family:system-ui,-apple-system,'Segoe UI',sans-serif}
 <path class="hl" d="M50 194H480"/>
 <path class="hl" d="M50 266H480"/>
 <path class="hl" d="M50 304H480"/>
+<path class="sp" d="M12.5 247C12.5 263 34.5 257 34.5 273V285C34.5 301 12.5 297 12.5 315"/>
 <path class="hl" d="M50 342H480"/>
-<path class="hl" d="M50 380H480"/>
-<path class="hl" d="M50 418H480"/>
-<path class="sp" d="M12.5 247C12.5 263 34.5 257 34.5 273V399C34.5 415 12.5 411 12.5 429"/>
-<path class="hl" d="M50 456H480"/>
-<path class="sp" d="M12.5 509H31"/>
-<path class="hl" d="M50 528H480"/>
-<path class="sp" d="M12.5 547H31"/>
-<path class="hl" d="M50 566H480"/>
-<path class="sp" d="M12.5 585H31"/>
-<path class="hl" d="M50 604H480"/>
+<path class="sp" d="M12.5 395H31"/>
+<path class="hl" d="M50 414H480"/>
+<path class="sp" d="M12.5 433H31"/>
+<path class="hl" d="M50 452H480"/>
+<path class="sp" d="M12.5 471H31"/>
+<path class="hl" d="M50 490H480"/>
 <circle class="adot p" cx="12.5" cy="61" r="2.5"/>
 <circle class="adot p p1" cx="12.5" cy="61" r="2.5"/>
 <circle class="adot p p2" cx="12.5" cy="61" r="2.5"/>
@@ -50,14 +47,11 @@ text{font-family:system-ui,-apple-system,'Segoe UI',sans-serif}
 <circle class="ring" cx="34.5" cy="175" r="3.5"/>
 <circle class="dot" cx="12.5" cy="247" r="3.5"/>
 <circle class="dot" cx="34.5" cy="285" r="3.5"/>
-<circle class="dot" cx="34.5" cy="323" r="3.5"/>
-<circle class="dot" cx="34.5" cy="361" r="3.5"/>
-<circle class="dot" cx="34.5" cy="399" r="3.5"/>
-<circle class="halo" cx="12.5" cy="437" r="8"/>
-<circle class="adot" cx="12.5" cy="437" r="4"/>
-<circle class="ring" cx="34.5" cy="509" r="3.5"/>
-<circle class="ring" cx="34.5" cy="547" r="3.5"/>
-<circle class="ring" cx="34.5" cy="585" r="3.5"/>
+<circle class="halo" cx="12.5" cy="323" r="8"/>
+<circle class="adot" cx="12.5" cy="323" r="4"/>
+<circle class="ring" cx="34.5" cy="395" r="3.5"/>
+<circle class="ring" cx="34.5" cy="433" r="3.5"/>
+<circle class="ring" cx="34.5" cy="471" r="3.5"/>
 <text class="h" x="50" y="34">Sources</text>
 <text class="l" x="50" y="65.8">Mail · texts · calendar</text>
 <text class="d" x="480" y="65.6">Executor</text>
@@ -70,21 +64,15 @@ text{font-family:system-ui,-apple-system,'Segoe UI',sans-serif}
 <text class="h" x="50" y="220">nbrain</text>
 <text class="l" x="50" y="251.8">Record</text>
 <text class="d" x="480" y="251.6">verbatim in Postgres · hybrid search</text>
-<text class="l" x="50" y="289.8">Profile</text>
-<text class="d" x="480" y="289.6">sourced lines; only your words change it</text>
-<text class="l" x="50" y="327.8">Now</text>
-<text class="d" x="480" y="327.6">rewritten each morning</text>
-<text class="l" x="50" y="365.8">Library</text>
-<text class="d" x="480" y="365.6">a card per bookmark or save · screenshots</text>
-<text class="l" x="50" y="403.8">Brief</text>
-<text class="d" x="480" y="403.6">per task · about 1,500 tokens</text>
-<text class="l" x="50" y="441.8">MCP server</text>
-<text class="d m a" x="480" y="441.6">brief, search, fetch, changes, sql</text>
-<text class="h" x="50" y="482">Clients</text>
-<text class="l" x="50" y="513.8">Your bots</text>
-<text class="d m" x="480" y="513.6">work, life, write</text>
-<text class="l" x="50" y="551.8">omp · Claude Code · Codex</text>
-<text class="d m" x="480" y="551.6">work, write</text>
-<text class="l" x="50" y="589.8">claude.ai · ChatGPT</text>
-<text class="d m" x="480" y="589.6">work</text>
+<text class="l" x="50" y="289.8">Library</text>
+<text class="d" x="480" y="289.6">a card per bookmark or save · screenshots</text>
+<text class="l" x="50" y="327.8">MCP server</text>
+<text class="d m a" x="480" y="327.6">search, fetch, changes, sql</text>
+<text class="h" x="50" y="368">Clients</text>
+<text class="l" x="50" y="399.8">Your bots</text>
+<text class="d m" x="480" y="399.6">work, life, write</text>
+<text class="l" x="50" y="437.8">omp · Claude Code · Codex</text>
+<text class="d m" x="480" y="437.6">work, write</text>
+<text class="l" x="50" y="475.8">claude.ai · ChatGPT</text>
+<text class="d m" x="480" y="475.6">work</text>
 </svg>

@@ -126,10 +126,10 @@ describe.runIf(!!process.env.TEST_DATABASE_URL)("stateless HTTP lifecycle", () =
     const old = await connect();
     const calls = Array.from({ length: 4 }, () => old.callTool({ name: "sql", arguments: { sql: "SELECT pg_sleep(0.1)" } }));
     const fresh = await connect();
-    calls.push(...Array.from({ length: 12 }, (_, i) => (i % 2 ? old : fresh).callTool({ name: "fetch", arguments: { id: "now" } })));
+    calls.push(...Array.from({ length: 12 }, (_, i) => (i % 2 ? old : fresh).callTool({ name: "fetch", arguments: { id: "saved:fixture" } })));
     const results = await Promise.all(calls);
     expect(results).toHaveLength(16);
     expect(results.every(result => !result.isError)).toBe(true);
-    for (const result of results.slice(4)) expect(result.structuredContent).toMatchObject({ id: "now", metadata: { blocks: [] } });
+    for (const result of results.slice(4)) expect(result.structuredContent).toMatchObject({ id: "saved:fixture", page: 0 });
   });
 });

@@ -23,8 +23,6 @@ const PARALLEL = 6;
 const CLIP_CHARS = 12_000;
 /** Unusable answers before an item is let go as uncarded. */
 const FAILURES = 3;
-/** The profile files that say what a bookmark could be for; how the owner works with agents does not. */
-const FIT_FILES = new Set(["basics.md", "tastes.md", "goals.md", "projects.md", "outputs.md"]);
 const WHAT_CHARS = 300;
 const WHY_CHARS = 400;
 const CRAFT_CHARS = 500;
@@ -75,16 +73,16 @@ export function parseTriage(answer: string, projects: readonly string[]): Triage
 
 /** Project names cards may carry: now.md's blocks (but Life) and the names projects.md lines lead with ("- nbrain: …"). */
 export function projectNames(): string[] {
-  const fromNow = readNow(["work"]).blocks.map(block => block.name);
-  const fromProfile = readProfile(["work"]).filter(each => each.file === "projects.md").flatMap(each => /^\**([\w.-]+(?: \/ [\w.-]+)*)\**:\s/.exec(each.text)?.[1] ?? []);
+  const fromNow = readNow().blocks.map(block => block.name);
+  const fromProfile = readProfile().filter(each => each.file === "projects.md").flatMap(each => /^\**([\w.-]+(?: \/ [\w.-]+)*)\**:\s/.exec(each.text)?.[1] ?? []);
   return [...new Map([...fromNow, ...fromProfile].map(name => [name.toLowerCase(), name])).values()];
 }
 
 /** The system message: the rules, then who the owner is and what is in flight, which every item's call shares (cached). */
 function systemPrompt(projects: readonly string[]): string {
   const files = new Map<string, string[]>();
-  for (const each of readProfile(["work"]).filter(each => FIT_FILES.has(each.file))) files.set(each.file, [...files.get(each.file) ?? [], `- ${each.text}`]);
-  const now = readNow(["work"]);
+  for (const each of readProfile()) files.set(each.file, [...files.get(each.file) ?? [], `- ${each.text}`]);
+  const now = readNow();
   return [
     PROMPT, ENRICH_PROMPT,
     `# ${O}'s profile`, ...[...files].map(([file, lines]) => `## ${file}\n${lines.join("\n")}`),
@@ -172,24 +170,6 @@ async function writeRow(pool: Pool, row: ItemRow, meta: Record<string, unknown>,
   }]);
 }
 
-/** A correction's new what and/or why for a card (`by`: correction:<id>). The card takes them and keeps them through
- *  later triage, and every chunk of its item gets the new card line in its context and a new embedding, so search stops
- *  repeating what was wrong. */
-export async function correctCard(pool: Pool, id: string, fields: { what?: string | undefined; why?: string | undefined }, by: string): Promise<void> {
-  const next = { what: line(fields.what, WHAT_CHARS), why: line(fields.why, WHY_CHARS) };
-  const set = Object.fromEntries(Object.entries(next).filter(([, value]) => value !== "").map(([field]) => [field, by]));
-  const { rows: [old] } = await pool.query<ItemRow & { what: string; why: string }>(`SELECT ${ITEM_COLUMNS}, c.what, c.why FROM memory.cards c JOIN memory.items i ON i.id = c.item_id WHERE c.id = $1`, [id]);
-  if (!old || !Object.keys(set).length) return;
-  const what = next.what || old.what, why = next.why || old.why;
-  await pool.query("UPDATE memory.cards SET what = $2, why = $3, corrected = corrected || $4::jsonb, updated_at = now() WHERE id = $1", [id, what, why, JSON.stringify(set)]);
-  // every context starts with the card line triage wrote (rewrite above); the rest of it stays
-  const { rows: chunks } = await pool.query<{ part: number; text: string; context: string }>("SELECT part, text, context FROM memory.chunks WHERE item_id = $1", [old.id]);
-  const before = `${old.what} ${old.why}`, after = `${what} ${why}`;
-  const contexts = new Map(chunks.map(chunk => [`${chunk.part}:${sha256(chunk.text)}`,
-    chunk.context.startsWith(before) ? `${after}${chunk.context.slice(before.length)}` : [after, chunk.context].filter(Boolean).join(" ")]));
-  await writeRow(pool, old, old.meta, contexts);
-}
-
 const ITEM_COLUMNS = "i.id, i.source, i.kind, i.ext_id, i.thread, i.thread_title, i.title, i.at, i.sender, i.sender_name, i.recipients, i.from_me, i.url, i.body, i.meta, i.origin, i.event_id, i.agent";
 
 /** Bookmarks and saved pages not yet read at their current version, newest first; private ones never. */
@@ -246,13 +226,13 @@ export async function findCards(pool: Pool, input: FindCards): Promise<FoundCard
   const sources = CARD_SOURCES.filter(source => input.reach === undefined || input.reach.sources.includes(source));
   if (sources.length === 0) return { cards: [], nothing_strong: true };
   const filters = { ...(input.kind ? { kind: input.kind } : {}), ...(input.status ? { status: input.status } : {}), ...(input.project ? { project: input.project } : {}) };
-  const found = await search(pool, { query: input.query, source: sources, limit, ...(input.reach ? { reach: input.reach } : {}), ...(input.to ? { to: input.to } : {}), cards: filters });
+  const found = await search(pool, { query: input.query, source: sources, limit, ...(input.reach ? { reach: input.reach } : {}), cards: filters });
   const { rows } = await pool.query<CardRow>(`${CARD_SELECT} WHERE c.item_id = ANY($1) AND ${visibleSql("i")}`, [found.results.map(result => result.id)]);
   const byItem = new Map(rows.map(row => [row.item_id, cardOf(row)]));
   const cards = found.results.flatMap(result => byItem.has(result.id) ? [{ ...byItem.get(result.id)!, strength: result.strength }] : []);
   if (cards.some(card => card.strength === "strong")) return { cards };
   // strength is relative to the result set, so a card weak under the card filter can be strong here: drop every item that has one
-  const raw = Object.keys(filters).length > 0 ? [] : (await search(pool, { query: input.query, source: sources, limit: UNCARDED_LIMIT * 2, ...(input.reach ? { reach: input.reach } : {}), ...(input.to ? { to: input.to } : {}) })).results.filter(result => result.strength === "strong");
+  const raw = Object.keys(filters).length > 0 ? [] : (await search(pool, { query: input.query, source: sources, limit: UNCARDED_LIMIT * 2, ...(input.reach ? { reach: input.reach } : {}) })).results.filter(result => result.strength === "strong");
   const { rows: carded } = await pool.query<{ item_id: string }>("SELECT item_id FROM memory.cards WHERE item_id = ANY($1)", [raw.map(result => result.id)]);
   const hasCard = new Set(carded.map(row => row.item_id));
   const uncarded = raw.filter(result => !hasCard.has(result.id)).slice(0, UNCARDED_LIMIT);

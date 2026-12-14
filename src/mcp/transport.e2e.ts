@@ -41,7 +41,7 @@ async function batch(label: string, connected: Client[], count = 16) {
     switch (i % 4) {
       case 0: return call(client, "search", { query: "software project architecture", limit: 2 });
       case 1: return call(client, "fetch", { id: itemId });
-      case 2: return call(client, "brief", { task: "software project architecture" });
+      case 2: return call(client, "changes", { since: "yesterday" });
       default: return call(client, "person", { name: "zztransportfixturezz" });
     }
   }));

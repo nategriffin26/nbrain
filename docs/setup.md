@@ -9,7 +9,7 @@ The [quickstart](../README.md#quickstart) gets a brain running in two shells. Th
 | Path | Holds |
 |---|---|
 | `env` | Every setting, from [`env.example`](../env.example); `bin/nbrain` and every `bin/run-*.sh` load it |
-| `context/` | The context repo, in git: profile files, `closed.md`, `now.md`, skills and styles |
+| `context/` | The context repo, in git: the work profile files and `now.md` library triage reads, skills and styles |
 | `captures/` | Snapshots of saved pages and PDFs; screenshots, archives and recordings of library references |
 | `memory-mcp/` | `tokens.json` (hashes only) and the `DISABLED` kill switch |
 | `logs/` | Each job's log, `memory-mcp.log` and `memory-mcp-writes.log` |
@@ -48,13 +48,11 @@ Name the ones you want in `CONNECTORS` (for example `CONNECTORS=gmail,imessage,c
 
 - **Mail, texts, calendar.** Run an [Executor](https://executor.sh) with the `gmail`, `apple-messages` and `apple-calendar` apps connected. Ingest calls its MCP server at `EXECUTOR_MCP_URL` with the CLI key from `~/.executor/v2/cli/keys.json`.
 - **X bookmarks.** Install [xurl](https://github.com/xdevplatform/xurl) and sign it in to your account. Each post read costs money on X's API, so only new bookmarks are read, twice a day.
-- **Coding sessions.** `omp` keeps owner turns for the existing brief and curator. `sessions` additionally archives omp, Claude Code, Codex, opencode (including legacy storage), subagents, and Dross threads when `public.messages`/`public.threads` exist in the configured database. It polls every five minutes. Set source paths below; an empty path disables that source. Install [Betterleaks v1.10.0](https://github.com/betterleaks/betterleaks/releases/tag/v1.10.0), set `BETTERLEAKS_BIN` if it is not on PATH, add `sessions` to `CONNECTORS`, then run `nbrain session-ingest` for the first pass. Scanner failure stops projection; raw archives remain intact. No session embeddings or hosted transcript judge are used.
+- **Coding sessions.** `omp` keeps owner turns as searchable items. `sessions` additionally archives omp, Claude Code, Codex, opencode (including legacy storage), subagents, and Dross threads when `public.messages`/`public.threads` exist in the configured database. It polls every five minutes. Set source paths below; an empty path disables that source. Install [Betterleaks v1.10.0](https://github.com/betterleaks/betterleaks/releases/tag/v1.10.0), set `BETTERLEAKS_BIN` if it is not on PATH, add `sessions` to `CONNECTORS`, then run `nbrain session-ingest` for the first pass. Scanner failure stops projection; raw archives remain intact. No session embeddings or hosted transcript judge are used.
 - **Readers.** `yt-dlp` reads YouTube. For pages that render in JavaScript and for the pages X posts link to, set `PAGE_READER` to a command that answers `read <urls> --json --lane <name> --max-wait <s> --max-chars 0`; without it, thin pages are kept as read and linked pages are skipped.
 - **Library captures.** `npm install` brings `playwright-core`, which drives an installed Google Chrome, headless. Without Chrome, captures wait: the run stops, logs it, and leaves the cards for when Chrome is there.
 
-## Now and the Sunday message
-
-`now.md` is written each morning from the repos under `NOW_ROOTS` (a colon list; each folder and its children) with commits in the last week, and from the desks under `NOW_DESKS`: one per folder in `$NOW_DESKS/memory/`, with its `journal.md` and a `$NOW_DESKS/<desk>/` folder when there is one. With neither set, it has only the Life block. `nbrain now --dry-run` prints it without writing.
+## The Sunday message
 
 The Sunday message goes out through `BRAIN_NOTIFY`: a command that reads the text on stdin, split into words like a shell line but never run through a shell, such as `mail -s "Your brain this week" you@example.com`. Without it, ingest logs the message instead of sending it. `nbrain weekly` prints it.
 
@@ -89,7 +87,7 @@ All in `$BRAIN_HOME/env`; [`env.example`](../env.example) has each one with a co
 | `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN` | | Workers AI, for the search judge |
 | `LLM_URLS` | `http://127.0.0.1:4000` | OpenAI-compatible endpoints, tried in order |
 | `LLM_API_KEY`, `LLM_API_KEY_FILE` | | The key, or a file holding it |
-| `MODEL_READING`, `MODEL_CARDS`, `MODEL_EXTRACTION`, `MODEL_CURATOR` | `src/models.ts` | Per-role model, `model` or `model@thinking`: reading (image descriptions), cards (library cards, enrichment), extraction (records), curator (the curator and now) |
+| `MODEL_READING`, `MODEL_CARDS`, `MODEL_EXTRACTION` | `src/models.ts` | Per-role model, `model` or `model@thinking`: reading (image descriptions), cards (library cards, enrichment), extraction (records) |
 | `CONNECTORS` | none | `gmail`, `imessage`, `calendar`, `x`, `omp`, `sessions` |
 | `EXECUTOR_MCP_URL` | `http://127.0.0.1:4312/mcp` | Executor's MCP server |
 | `OMP_SESSIONS` | `~/.omp/agent/sessions` | omp session files |
@@ -99,9 +97,8 @@ All in `$BRAIN_HOME/env`; [`env.example`](../env.example) has each one with a co
 | `SKIP_BOTS` | | Bot names whose Rakazo threads and chat turns this brain never records (comma list, case ignored, a trailing `*` matches a prefix). Already-recorded rows stay |
 | `AGENT_PAGES` | | Agents' own Markdown pages to search, as `agent=/absolute/root` pairs (comma list; write `$HOME`, not `~`). Each root is source `pages-<agent>`; a work-scope token sees only its own agent's |
 | `AGENT_FOLDERS` | | Folders a work-scope token may name in `save`'s `file` and `skill_save`'s `from`, as `agent=/absolute/folder` pairs (comma list; an agent may appear more than once). Beside its own pages it reads nothing else on the machine |
-| `NOW_ROOTS`, `NOW_DESKS` | | Where now finds repos and desks |
 | `BRAIN_NOTIFY` | | The command that sends the Sunday message |
-| `BRAIN_PROFILE`, `ASSISTANT_MEMORY` | `on`, | `off` runs the brain as records only: no brief or correct tool, curator or now.md; the Sunday message stays, without Profile changes; agents are told to read `ASSISTANT_MEMORY`, the assistant's own memory file (required when off) |
+| `ASSISTANT_MEMORY` | | The assistant's own memory file; the server's instructions tell agents to read it at the start of a task |
 | `YTDLP_BIN`, `XURL_BIN` | `yt-dlp`, `xurl` | Reader binaries |
 | `PAGE_READER` | | The rendering page reader |
 | `EVAL_QUESTIONS` | `$BRAIN_HOME/eval/memory-v2.json` | Default question file for `nbrain eval` |
@@ -123,11 +120,9 @@ Put `bin/` on your `PATH` to type `nbrain`. `nbrain help` lists them:
 | `connect <client>` | Gives a client a token and writes the brain into its config |
 | `token list \| add \| revoke` | Agent tokens and OAuth grants |
 | `mcp` | The stdio relay for clients that only start local commands |
-| `brief --task "…" [--project <name or dir>]` | A brief from memory-mcp, as `NBRAIN_TOKEN` or the token omp was given |
 | `save <url \| ->` | Saves a URL, or text from stdin, with `--why`, `--title`, `--project`; `--as research` keeps a research write-up |
 | `search <query>` | Searches, with `--source` and `--limit` |
 | `skill list \| show \| check` | Skills and styles |
-| `now [--dry-run]` | Writes `now.md` now, or only prints it |
 | `weekly [--send]` | Prints this week's Sunday message, or sends it |
 | `omp` | Reads new omp sessions now |
 | `session-ingest` | Archives and indexes new or changed sessions. Run once on upgrade to correct older worker launches. The event indexer refreshes those turns without changing their dates or the archive. |
