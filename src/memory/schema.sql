@@ -1,7 +1,7 @@
 -- The brain's tables. Applied by the ingest process at start (idempotent). Two schemas:
 --   brain   the raw intake: one event per thing a connector or a capture read (events), each connector's position
 --           (cursors) and the model chosen for each role (model_roles). Connectors write here; nothing else does.
---   memory  everything derived from it, verbatim and searchable (items, chunks, people, records, notes, profile).
+--   memory  everything derived from it, verbatim and searchable (items, chunks, people, records, cards, sessions).
 --           memory/store.ts writes, memory/search.ts reads; memory-mcp reads it as memory_ro.
 -- pg_search wants pgvector's type in public.
 create extension if not exists vector schema public;
@@ -185,32 +185,6 @@ create table if not exists memory.extracted (
 	hash text not null,
 	state text not null, -- read | skipped | context (imported with its records)
 	at timestamptz not null default now()
-);
-
--- Retired (kept as history, read by nothing): notes a consolidation pass wrote over chats, sessions and texts, and the
--- life profile rewritten from them. Audited stale and noisy (most of them), they gave way to the profile files in the
--- context repo (curator.ts), which change only from the owner's own words and corrections.
-create table if not exists memory.notes (
-	id bigserial primary key,
-	kind text not null,
-	subject text not null,
-	text text not null,
-	at timestamptz not null,
-	until timestamptz,
-	sources text[] not null default '{}',
-	by text not null,
-	replaced_by bigint references memory.notes(id),
-	created_at timestamptz not null default now()
-);
-alter table memory.notes add column if not exists kept_from bigint references memory.notes(id);
-create table if not exists memory.consolidated (
-	item_id text primary key,
-	hash text not null
-);
-create table if not exists memory.profile (
-	id boolean primary key default true check (id),
-	text text not null,
-	written_at timestamptz not null
 );
 
 -- What the owner marked private (the `private` tool): an item id, or a whole thread as thread:<source>:<thread>. Search,
