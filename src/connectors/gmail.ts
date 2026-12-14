@@ -1,8 +1,12 @@
 // Gmail through Executor's Gmail app. Instead of a time-window
 // query the cursor is Gmail's own history id: each poll lists the messages added since it, reads each (headers and the
 // text body) and moves the cursor. The first poll only records where the mailbox is now (start from now).
-import type { Pool } from "pg";
+// `nbrain repair-mail` reads stored mail again, so mail kept by an older reader gets the body this one reads.
+import { setTimeout as sleep } from "node:timers/promises";
+import pg, { type Pool } from "pg";
 import { insertEvent, readCursor, cursorOk, type NewEvent } from "../events/store.js";
+import { itemOfEvent } from "../memory/events.js";
+import { cleanText } from "../memory/text.js";
 import { addresses, guarded, htmlText, tidy } from "./common.js";
 import { executorProgram } from "./executor.js";
 
@@ -137,4 +141,69 @@ export async function pollGmail(pool: Pool): Promise<void> {
     }
     await cursorOk(pool, SOURCE, listed.historyId);
   });
+}
+
+const READERS = 4;
+
+/** What a body read again says beyond the stored one (markup it drops, words, money figures, links), or undefined when nothing. */
+function gain(fresh: string, stored: string): string | undefined {
+  if (fresh === stored) return undefined;
+  const kept = amounts(stored);
+  const added = [...amounts(fresh)].filter(each => !kept.has(each));
+  const unmarked = MARKUP.test(stored.replaceAll("<link>", "")) && !MARKUP.test(fresh.replaceAll("<link>", ""));
+  if (!unmarked && words(fresh) <= words(stored) && added.length === 0) return undefined;
+  const links = (text: string) => text.match(/https?:\/\/\S+|<link>/g)?.length ?? 0;
+  return [`words ${words(stored)} → ${words(fresh)}`, ...(added.length ? [`adds amounts ${added.join(" ")}`] : []),
+    ...(links(fresh) > links(stored) ? [`links ${links(stored)} → ${links(fresh)}`] : []), ...(unmarked ? ["drops markup"] : [])].join(", ");
+}
+
+/**
+ * Read stored mail again by id (all of it, or what was sent since `since`) and report each item whose fresh body says
+ * more than the stored one; `apply` also writes that body through the item's event, as the connector would, and the
+ * event indexer rewrites the item. Mail since deleted keeps what is stored. Gmail answers 429 to a long run of reads:
+ * the reader that got it waits a minute and asks again.
+ */
+export async function repairMail(pool: Pool, { since, apply }: { since?: string; apply: boolean }, report: (line: string) => void): Promise<{ read: number; gone: number; richer: number }> {
+  const { rows } = await pool.query<{ ext_id: string }>(
+    "SELECT ext_id FROM memory.items WHERE source = 'gmail' AND ext_id IS NOT NULL AND at >= coalesce($1::timestamptz, '-infinity') ORDER BY at DESC", [since ?? null]);
+  const counts = { read: 0, gone: 0, richer: 0 };
+  let next = 0;
+  await Promise.all(Array.from({ length: READERS }, async () => {
+    for (let row = rows[next++]; row; row = rows[next++]) {
+      let mail: Mail | null | undefined;
+      while (mail === undefined) {
+        mail = await readMail(row.ext_id).catch(async (error: Error) => {
+          if (!/\b429\b/.test(error.message)) throw error;
+          await sleep(60_000);
+          return undefined;
+        });
+      }
+      counts.read++;
+      if (!mail) { counts.gone++; continue; }
+      const event = mailEvent(mail);
+      const stored = (await pool.query<{ body: string }>("SELECT body FROM memory.items WHERE source = 'gmail' AND ext_id = $1", [row.ext_id])).rows[0]?.body;
+      const change = stored === undefined ? undefined : gain(cleanText(itemOfEvent(event)!.body), stored);
+      if (change === undefined) continue;
+      counts.richer++;
+      report(`gmail:${row.ext_id}  ${change}`);
+      if (apply) await insertEvent(pool, { ...event, route: "drop" }, "update");
+    }
+  }));
+  return counts;
+}
+
+export async function repairMailCommand(args: string[]): Promise<void> {
+  const at = args.indexOf("--since");
+  const since = at < 0 ? undefined : args[at + 1];
+  const apply = args.includes("--apply");
+  if (args.length !== (since === undefined ? 0 : 2) + (apply ? 1 : 0) || (since !== undefined && !Number.isFinite(Date.parse(since)))) {
+    throw new Error("usage: repair-mail [--since <date>] [--apply]");
+  }
+  const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL, max: READERS + 1 });
+  try {
+    const { read, gone, richer } = await repairMail(pool, { since, apply }, line => console.log(line));
+    console.log(`repair-mail: ${read} read again, ${gone} no longer in Gmail, ${richer} ${apply ? "rewritten" : "would be rewritten (dry run; --apply writes them)"}`);
+  } finally {
+    await pool.end();
+  }
 }

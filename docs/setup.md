@@ -131,4 +131,5 @@ Put `bin/` on your `PATH` to type `nbrain`. `nbrain help` lists them:
 | `weekly [--send]` | Prints this week's Sunday message, or sends it |
 | `omp` | Reads new omp sessions now |
 | `session-ingest` | Archives and indexes new or changed sessions. Run once on upgrade to correct older worker launches. The event indexer refreshes those turns without changing their dates or the archive. |
+| `repair-mail [--since <date>] [--apply]` | Reads stored mail again by id and lists each item whose body the reader now gets more from: more words, a money figure, or no leftover HTML. Run once on upgrade with `--apply`; ingest's indexer rewrites those items, and the records loop reads them again. Mail deleted from Gmail keeps what is stored. |
 | `eval [questions.json]` | The retrieval eval |
