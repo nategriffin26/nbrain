@@ -84,9 +84,10 @@ for (const signal of ["SIGTERM", "SIGINT"] as const) {
   process.on(signal, () => {
     stopping = true;
     for (const timer of timers.values()) clearTimeout(timer);
-    // let runs in flight finish (launchd gives 20 s before SIGKILL), then close
+    // let runs in flight finish (launchd gives 20 s before SIGKILL), then exit. Not pool.end(): it waits for every
+    // checked-out client, so a run hung on a dead connection kept a stopped ingest alive beside its successor.
     const grace = Promise.withResolvers<void>();
     setTimeout(grace.resolve, 15_000);
-    void Promise.race([Promise.allSettled([...running]), grace.promise]).then(() => pool.end()).then(() => process.exit(0));
+    void Promise.race([Promise.allSettled([...running]), grace.promise]).then(() => process.exit(0));
   });
 }
