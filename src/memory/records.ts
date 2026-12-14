@@ -32,24 +32,26 @@ export function messageText(item: { source: string; at: Date; sender?: string | 
 const date = (value: unknown) => (typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value.trim()) ? value.trim() : null);
 const text = (value: unknown) => (typeof value === "string" && value.trim() !== "" ? value.trim() : null);
 
-/** The model's JSON as an Extracted; undefined for kind none, a refusal or anything that is not a record. */
-export function parseExtracted(answer: string): Extracted | undefined {
+/** The model's JSON as an Extracted; null for kind none (no record); undefined for an answer that is neither. */
+export function parseExtracted(answer: string): Extracted | null | undefined {
   const json = /\{[\s\S]*\}/.exec(answer)?.[0];
   if (!json) return undefined;
   let raw: Record<string, unknown>;
   try { raw = JSON.parse(json) as Record<string, unknown>; } catch { return undefined; }
+  if (raw.kind === "none") return null;
   if (typeof raw.kind !== "string" || !(raw.kind in TYPES)) return undefined;
   const amount = typeof raw.amount === "number" ? raw.amount : typeof raw.amount === "string" ? Number(raw.amount.replace(/[$,\s]/g, "")) : null;
   const starts = typeof raw.starts_at === "string" && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(raw.starts_at.trim()) ? raw.starts_at.trim().slice(0, 16) : null;
   return { kind: raw.kind as Extracted["kind"], org: text(raw.org), amount: amount !== null && Number.isFinite(amount) ? amount : null, due_date: date(raw.due_date), paid_date: date(raw.paid_date), starts_at: starts, ref: text(raw.ref) };
 }
 
-/** One call on the Extraction role's model. A refusal (the model declines some spam) is a message with no record. */
-export async function readMessage(message: string): Promise<Extracted | undefined> {
+/** One call on the Extraction role's model, as parseExtracted reads it. A refusal (the model declines some spam) is a
+ *  message with no record. */
+export async function readMessage(message: string): Promise<Extracted | null | undefined> {
   try {
     return parseExtracted(await complete({ role: "extraction", messages: [{ role: "system", content: RECORDS_RULES }, { role: "user", content: message }], maxTokens: 300 }));
   } catch (error) {
-    if (error instanceof Error && /\bRefusal\b/.test(error.message)) return undefined;
+    if (error instanceof Error && /\bRefusal\b/.test(error.message)) return null;
     throw error;
   }
 }
@@ -59,16 +61,22 @@ export async function readMessage(message: string): Promise<Extracted | undefine
 const WORTH_READING = String.raw`(\$ ?\d|\m(usd|invoices?|receipts?|orders?|ordered|shipped|shipping|shipment|delivered|delivery|tracking|appointments?|appt|reservations?|reserved|bookings?|booked|confirmation|confirmed|itinerary|flights?|tickets?|statements?|payments?|paid|autopay|due|balance|charged?|refund(ed)?|subscriptions?|renew(al|s)?|scheduled|rsvp|bill(ing)?|zelle|venmo|deposit|closing|lease|premium|policy|begins?|starts?|session|class|meeting|visit|request|event)\M|\m\d{1,2}(:\d\d( ?(am|pm))?| ?(am|pm))\M)`;
 /** Sources whose items are read; calendar events become appointments directly. */
 const READ_SOURCES = ["gmail", "imessage"];
+const TABS = ["CATEGORY_PROMOTIONS", "CATEGORY_SOCIAL", "CATEGORY_FORUMS"];
+/** How the loop takes item `i` ($2: WORTH_READING, $3: TABS): an imported record stands (context); one whose subject or
+ *  text looks like a bill, payment, order or appointment is read, outside the marketing tabs, or inside them when the
+ *  model read a record from it before (the tab saves calls; it says nothing of mail already found to hold a record); the
+ *  rest are skipped, and a record read from an earlier version is cleared. */
+const STATE = (i: string) => `CASE WHEN EXISTS (SELECT 1 FROM memory.records r WHERE r.item_id = ${i}.id AND r.extractor NOT LIKE 'extraction:%') THEN 'context'
+  WHEN ${i}.title ~* $2 OR ((NOT coalesce(${i}.meta->'labels' ?| $3::text[], false) OR EXISTS (SELECT 1 FROM memory.records r WHERE r.id = 'rec:' || ${i}.id))
+    AND left(${i}.body, 4000) ~* $2) THEN 'read'
+  ELSE 'skipped' END`;
 
 /** Classify and select from one snapshot. A message arriving mid-batch must pass the same check next time.
  *  Mark skips in bulk unless there's an old extraction to clear and relink in writeRecord. */
 async function nextBatch(pool: Pool, limit: number) {
   const { rows } = await pool.query<Candidate | { state: "marked" }>(
     `WITH pending AS (
-       SELECT i.id, i.hash,
-         CASE WHEN EXISTS (SELECT 1 FROM memory.records r WHERE r.item_id = i.id AND r.extractor NOT LIKE 'extraction:%') THEN 'context'
-              WHEN i.title ~* $2 OR (NOT coalesce(i.meta->'labels' ?| $3::text[], false) AND left(i.body, 4000) ~* $2) THEN 'read'
-              ELSE 'skipped' END AS state
+       SELECT i.id, i.hash, ${STATE("i")} AS state
        FROM memory.items i LEFT JOIN memory.extracted e ON e.item_id = i.id
        WHERE i.source = ANY($1) AND (e.item_id IS NULL OR e.hash <> i.hash OR (e.state = 'failed' AND e.at < now() - interval '6 hours'))
        ORDER BY i.at DESC LIMIT $4
@@ -84,13 +92,22 @@ async function nextBatch(pool: Pool, limit: number) {
      FROM pending p LEFT JOIN marked m ON m.item_id = p.id
      LEFT JOIN memory.items i ON m.item_id IS NULL AND i.id = p.id
      ORDER BY i.at DESC`,
-    [READ_SOURCES, WORTH_READING, ["CATEGORY_PROMOTIONS", "CATEGORY_SOCIAL", "CATEGORY_FORUMS"], limit],
+    [READ_SOURCES, WORTH_READING, TABS, limit],
   );
   return rows;
 }
 
+/** How the loop would take each item were it as given (a repair's preview): read with the model, skipped, or left to
+ *  its imported record. */
+export async function extractionStates(pool: Pool, items: readonly { id: string; title: string; body: string; meta: Record<string, unknown> }[]): Promise<Map<string, Candidate["state"]>> {
+  if (items.length === 0) return new Map();
+  const { rows } = await pool.query<{ id: string; state: Candidate["state"] }>(
+    `SELECT x.id, ${STATE("x")} AS state FROM jsonb_to_recordset($1) AS x(id text, title text, body text, meta jsonb)`, [JSON.stringify(items), WORTH_READING, TABS]);
+  return new Map(rows.map(row => [row.id, row.state]));
+}
+
 /** Calendar events are appointments as they stand. */
-async function calendarRecords(pool: Pool): Promise<void> {
+export async function calendarRecords(pool: Pool): Promise<void> {
   await pool.query(
     `WITH changed AS (
        INSERT INTO memory.extracted (item_id, hash, state)
@@ -141,12 +158,14 @@ export async function chain(db: Pick<Pool, "query">, key: string): Promise<void>
 interface Candidate { id: string; hash: string; state: "read" | "skipped" | "context"; source: string; at: Date; sender: string | null; sender_name: string | null; title: string; body: string }
 
 /**
- * Write what was read from one item, or clear the record it had, with the chain relink and the read mark, in one
- * transaction: a failure leaves the record, its chain and the mark as they were. The old and the new chain keys are locked
- * first (in key order), so workers on one chain take turns. The record before a cleared one is current again. A record
- * a correction retracted (superseded_by correction:<id>) is left as it is, whatever the model answers.
+ * Write what was read from one item (`read`: a record, null for none, undefined for an answer that was neither), or clear
+ * the record it had, with the chain relink and the read mark, in one transaction: a failure leaves the record, its chain
+ * and the mark as they were. An answer that was neither fails while the item has a record, so the record stays until a
+ * later read says what replaces it. The old and the new chain keys are locked first (in key order), so workers on one
+ * chain take turns. The record before a cleared one is current again. A record a correction retracted
+ * (superseded_by correction:<id>) is left as it is, whatever the model answers.
  */
-async function writeRecord(pool: Pool, item: Candidate, read: Extracted | undefined, model: string): Promise<void> {
+async function writeRecord(pool: Pool, item: Candidate, read: Extracted | null | undefined, model: string): Promise<void> {
   const id = `rec:${item.id}`;
   const key = read ? sameAs(read, item.title) : null;
   const db = await pool.connect();
@@ -156,6 +175,7 @@ async function writeRecord(pool: Pool, item: Candidate, read: Extracted | undefi
     for (const lock of [...new Set([before, key])].flatMap(each => each ? [each] : []).sort()) await db.query("SELECT pg_advisory_xact_lock(hashtext($1))", [lock]);
     const current = (await db.query<{ same_as: string | null; superseded_by: string | null }>("SELECT same_as, superseded_by FROM memory.records WHERE id = $1 FOR UPDATE", [id])).rows[0];
     if (!current?.superseded_by?.startsWith("correction:")) {
+      if (read === undefined && current) throw new Error("the model answered neither a record nor none; the record stays");
       if (!read) {
         await db.query("DELETE FROM memory.records WHERE id = $1", [id]);
       } else {
@@ -197,7 +217,7 @@ export async function extractRecords(pool: Pool, until: number, concurrency = 4)
     await Promise.all(Array.from({ length: concurrency }, async () => {
       for (let item = queue.shift(); item && Date.now() < until; item = queue.shift()) {
         try {
-          const record = item.state === "read" ? await readMessage(messageText(item)) : undefined;
+          const record = item.state === "read" ? await readMessage(messageText(item)) : null;
           await writeRecord(pool, item, record, model);
           if (item.state === "read") read++;
         } catch (error) {
