@@ -195,6 +195,35 @@ describe.runIf(!!process.env.TEST_DATABASE_URL)("literal search and folded histo
       await pool.query("DELETE FROM memory.items WHERE id IN ('text:bare','text:plus','mail:from','mail:to','mail:named')");
     }
   });
+
+  it("bug: from/to read only when a mail was sent, so a bill sent earlier but due in the window was left out", async () => {
+    await pool.query(`INSERT INTO memory.items(id,source,kind,at,title,body,meta,hash,origin) VALUES
+      ('bill-due','gmail','message','2026-01-01T12:00:00Z','Kiln power bill','Kiln power bill, due Jan 10','{}','fixture','event'),
+      ('bill-paid','gmail','message','2026-01-01T13:00:00Z','Kiln power bill','Kiln power bill, due Jan 5','{}','fixture','event'),
+      ('bill-later','gmail','message','2026-01-01T14:00:00Z','Kiln power bill','Kiln power bill, due Jan 20','{}','fixture','event'),
+      ('kiln-notice','gmail','message','2026-01-01T15:00:00Z','Kiln power notice','Kiln power notice','{}','fixture','event'),
+      ('booking-mail','gmail','message','2026-01-01T16:00:00Z','Kiln power visit','Kiln power visit booked','{}','fixture','event'),
+      ('r-visit','record','record','2026-01-01T16:00:00Z','Kiln power visit','Kiln power visit, appointment','{"item":"booking-mail"}','fixture','event');
+      INSERT INTO memory.records(id,item_id,type,at,due_at,start_at,extractor) VALUES
+      ('rec:bill-due','bill-due','bill','2026-01-01T12:00:00Z','2026-01-10T06:00:00Z',null,'test'),
+      ('rec:bill-paid','bill-paid','bill','2026-01-01T13:00:00Z','2026-01-05T06:00:00Z',null,'test'),
+      ('rec:bill-later','bill-later','bill','2026-01-01T14:00:00Z','2026-01-20T06:00:00Z',null,'test'),
+      ('r-visit','booking-mail','appointment','2026-01-01T16:00:00Z',null,'2026-01-11T15:00:00Z','test');
+      INSERT INTO memory.chunks(item_id,part,start_at,end_at,heading,people,context,text,embed_hash,embedding)
+      SELECT id,0,0,length(body),title,'','',body,'fixture',array_fill(0.01::real,ARRAY[1024])::halfvec
+      FROM memory.items WHERE id IN ('bill-due','bill-paid','bill-later','kiln-notice','booking-mail','r-visit')`);
+    fakeModels(vectors);
+    try {
+      const window = { from: "2026-01-09", to: "2026-01-12" };
+      expect((await search(pool, { query: "kiln power", exact: true, ...window })).results.map(hit => hit.id)).toEqual(["booking-mail", "r-visit", "bill-due"]);
+      const ranked = await search(pool, { query: "kiln power", judge: false, ...window });
+      expect(Object.fromEntries(ranked.results.map(hit => [hit.id, hit.strength]))).toEqual({ "bill-due": "strong", "booking-mail": "strong" });
+      expect((await search(pool, { query: "kiln power", exact: true, from: "2026-01-02" })).results.map(hit => hit.id)).toEqual(["booking-mail", "r-visit", "bill-later", "bill-paid", "bill-due"]);
+    } finally {
+      restoreFetch();
+      await pool.query("DELETE FROM memory.items WHERE id IN ('bill-due','bill-paid','bill-later','kiln-notice','booking-mail','r-visit')");
+    }
+  });
   afterAll(async () => { await pool?.end(); });
 
   it.each(["", " ", "\t\r\n"])("does not treat blank exact query %j as strong evidence", async query => {

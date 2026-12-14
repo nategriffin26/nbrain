@@ -142,6 +142,16 @@ function bound(value: string, end: boolean): Date {
   return end && /^\d{4}-\d{2}-\d{2}$/.test(value.trim()) ? new Date(date.getFullYear(), date.getMonth(), date.getDate() + 1) : date;
 }
 
+/** The items a record dates in the from/to window (a bill due, an appointment): the item it was read from and the
+ *  record's own item, so a bill mailed before the window but due in it is found. Read first and passed to the search as
+ *  a list: as a subquery ORed into the window, it kept the date test off its index (a vector search took 3.4 s, not 0.1). */
+async function recordDated(pool: Pool, from: Date | undefined, to: Date | undefined): Promise<string[]> {
+  const sql = new Sql();
+  const within = (column: string) => [from && `${column} >= ${sql.add(from)}`, to && `${column} < ${sql.add(to)}`].filter(Boolean).join(" AND ");
+  const { rows } = await pool.query<{ id: string }>(`SELECT DISTINCT unnest(ARRAY[r.id, r.item_id]) AS id FROM memory.records r WHERE (${within("r.due_at")}) OR (${within("r.start_at")})`, sql.params);
+  return rows.map(row => row.id);
+}
+
 /** `former`: ids of person rows merged into this one (meta.formerIds), so a lookup by an old id still lands here. */
 interface Person { id: string; name: string; aliases: string[]; handles: string[]; kind: string; relationship: string | null; former: string[]; close?: true }
 const peopleCache = new WeakMap<Pool, { at: number; people: Person[] }>();
@@ -298,8 +308,12 @@ export async function search(pool: Pool, input: SearchInput, now = new Date()): 
   }
   if (input.reach) clauses.push(reachSql("i", sql.add(input.reach.sources), sql.add(input.reach.agent)));
   if (input.source?.length) clauses.push(`i.source = ANY(${sql.add(input.source)})`);
-  if (input.from) clauses.push(`i.at >= ${sql.add(bound(input.from, false))}`);
-  if (input.to) clauses.push(`i.at < ${sql.add(bound(input.to, true))}`);
+  if (input.from || input.to) {
+    const from = input.from ? bound(input.from, false) : undefined;
+    const to = input.to ? bound(input.to, true) : undefined;
+    const dated = await recordDated(pool, from, to);
+    clauses.push(`(${[from && `i.at >= ${sql.add(from)}`, to && `i.at < ${sql.add(to)}`].filter(Boolean).join(" AND ")} OR i.id = ANY(${sql.add(dated)}))`);
+  }
   const where = clauses.join(" AND ");
   if (input.exact) {
     const result = await exactSearch(pool, input, where, sql, limit, includeCodes);
@@ -406,7 +420,7 @@ export async function search(pool: Pool, input: SearchInput, now = new Date()): 
   }
 
   const sets = Object.fromEntries(Object.entries(channels).map(([name, list]) => [name, new Set(list.map(each => standsFor.get(each.item)?.item ?? each.item))]));
-  const inRange = (row: HitRow, text: string) => matchesDate(date, row.at, text) && (!input.from || row.at >= bound(input.from, false)) && (!input.to || row.at < bound(input.to, true));
+  // from/to already chose the candidates (by the item's date or its record's), so only the query's own dates rank here
   const candidates = order.filter(each => details.has(each.id)).map(each => details.get(each.id)!);
   const strengths = new Map<number, Result["strength"]>();
   for (const row of candidates) {
@@ -414,7 +428,7 @@ export async function search(pool: Pool, input: SearchInput, now = new Date()): 
     const contains = (word: string) => containsTerm(text, word) || [...(person ?? []), ...named].some(each => queryWords([each.name, ...each.aliases, each.relationship ?? ""].join(" ")).includes(word) && fold(row.who).includes(fold(each.name)));
     const covered = anchors.every(contains);
     const exact = tokens.includes(row.item_id) || (contentWords.length > 0 && contentWords.every(contains));
-    strengths.set(row.id, strengthOf(relevance.get(row.id), inRange(row, text), exact, covered));
+    strengths.set(row.id, strengthOf(relevance.get(row.id), matchesDate(date, row.at, text), exact, covered));
   }
   const strong = (row: HitRow) => strengths.get(row.id)!;
   candidates.sort((a, b) => Number(strong(b) === "strong") - Number(strong(a) === "strong"));
