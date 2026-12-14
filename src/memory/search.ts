@@ -367,6 +367,10 @@ async function excludedBy(pool: Pool, input: SearchInput, person: Person[] | und
 /** The eligible items a search reads, as a SQL condition on `i` and its parameters. */
 interface Scope { sql: Sql; where: string }
 
+/** One pass's channels fused into one hit per item: `order` best first, `best` each item's chunk and the record that
+ *  stands for it, `standsFor` each record's source (null when search may not show that source). */
+interface Ranking { channels: Record<string, Ranked[]>; standsFor: Map<string, Ranked | null>; best: Map<string, { id: number; record?: string }>; order: Ranked[] }
+
 const inConversation = (row: HitRow) => row.thread !== null && (row.source === "imessage" || row.source === "chat" && row.origin === "context");
 
 /** The conversations of the texts among `rows`, and the bodies of the other items and of `also`. */
@@ -445,7 +449,7 @@ export async function search(pool: Pool, input: SearchInput, now = new Date()): 
     console.warn(`${new Date().toISOString()} embed: ${error instanceof Error ? error.message : String(error)}`);
     return undefined;
   });
-  const rank = async ({ sql, where }: Scope, named: Person[], sources: string[]) => {
+  const rank = async ({ sql, where }: Scope, named: Person[], sources: string[]): Promise<Ranking> => {
     const scoped = (extra: (local: Sql) => string, newest = false) => {
       const local = new Sql();
       local.params.push(...sql.params);
@@ -501,14 +505,6 @@ export async function search(pool: Pool, input: SearchInput, now = new Date()): 
     }
     return { channels, standsFor, best, order };
   };
-  const [ranking, wideRanking] = await Promise.all([
-    nobody ? { channels: {}, standsFor: new Map<string, Ranked | null>(), best: new Map<string, { id: number; record?: string }>(), order: [] } : rank(filtered, named, input.source?.length ? [] : sourceWords),
-    wide && rank(wide, namedAll, sourceWords),
-  ]);
-  const { channels, standsFor, best } = ranking;
-  let order = ranking.order;
-
-  const fusedOrder = input.trace ? order.map(each => each.item) : [];
   const ownerWords = new Set(queryWords(`${OWNER.name} ${OWNER.fullName}`));
   const contentWords = words.filter(word => !ownerWords.has(word) && !SOURCE_WORDS.some(([pattern]) => pattern.test(word)));
   const firstWord = input.query.match(/[\p{L}][\p{L}\p{N}'’_.@+-]*/u)?.[0];
@@ -526,7 +522,8 @@ export async function search(pool: Pool, input: SearchInput, now = new Date()): 
     const exact = tokens.includes(row.item_id) || (contentWords.length > 0 && contentWords.every(contains));
     return strengthOf(score, matchesDate(date, row.at, text) || dated.has(row.item_id), exact, covered);
   };
-  const resultsOf = async (): Promise<Result[]> => {
+  const resultsOf = async ({ channels, standsFor, best, order }: Ranking) => {
+    const fused = input.trace ? order.map(each => each.item) : [];
     // the judged head, and room for the texts a conversation already shows
     const details = await hitRows(pool, order.slice(0, Math.max(JUDGE_TOP, limit * 2)).map(each => each.id));
     const head = order.slice(0, JUDGE_TOP).filter(each => details.has(each.id));
@@ -553,7 +550,7 @@ export async function search(pool: Pool, input: SearchInput, now = new Date()): 
     const strong = (row: HitRow) => strengths.get(row.id)!;
     shown.sort((a, b) => Number(strong(b) === "strong") - Number(strong(a) === "strong"));
     const entries = await groupHits(pool, shown, talk, limit, input, includeCodes);
-    return renderHits(pool, entries, words, row => {
+    const results = await renderHits(pool, entries, words, row => {
       const record = body.get(best.get(row.item_id)?.record ?? "");
       return {
         text: body.get(row.item_id) ?? row.text, strength: strong(row),
@@ -561,21 +558,28 @@ export async function search(pool: Pool, input: SearchInput, now = new Date()): 
         why: Object.keys(sets).filter(name => sets[name]!.has(row.item_id)).join(" · "),
       };
     });
+    return { results, channels, fused };
   };
   // the unfiltered pass's hits as its own search would show them, without the judge: those holding every word first
-  const [results, outsideHits] = await Promise.all([resultsOf(), wideRanking ? outsideOf(pool, input, person, wideRanking.order.slice(0, Math.max(JUDGE_TOP, limit * 2)).map(each => each.item), async items => {
-    const chunks = wideRanking.order.filter(each => items.includes(each.item)).map(each => each.id);
+  const outsideOfWide = ({ order }: Ranking) => outsideOf(pool, input, person, order.slice(0, Math.max(JUDGE_TOP, limit * 2)).map(each => each.item), async items => {
+    const chunks = order.filter(each => items.includes(each.item)).map(each => each.id);
     const found = await hitRows(pool, chunks);
     const rows = chunks.flatMap(id => found.get(id) ?? []);
     const [talk, body] = await evidence(pool, rows, [], input, includeCodes);
     const strong = new Set(rows.filter(row => strengthFor(row, talk, body, namedAll) === "strong").map(row => row.id));
     rows.sort((a, b) => Number(strong.has(b.id)) - Number(strong.has(a.id)));
     return renderHits(pool, await groupHits(pool, rows, talk, OUTSIDE, input, includeCodes), words, row => ({ text: body.get(row.item_id) ?? row.text, strength: "weak", why: "" }));
-  }) : []]);
+  });
+  // each pass goes on to its hits as soon as its own channels are in
+  const nothing: Ranking = { channels: {}, standsFor: new Map(), best: new Map(), order: [] };
+  const [{ results, channels, fused }, outsideHits] = await Promise.all([
+    (nobody ? Promise.resolve(nothing) : rank(filtered, named, input.source?.length ? [] : sourceWords)).then(resultsOf),
+    wide ? rank(wide, namedAll, sourceWords).then(outsideOfWide) : [],
+  ]);
   return {
     results, ...(!results.some(row => row.strength === "strong" || row.source === "omp") ? { nothing_strong: true as const } : {}), ...outsideField(outsideHits), ...resolved, ...(named.length ? { people: named.map(({ id, name }) => ({ id, name })) } : {}),
     ...(date ? { date: date.label } : {}), ms: Date.now() - started, channels: Object.fromEntries(Object.entries(channels).map(([name, list]) => [name, list.length])),
-    ...(input.trace ? { trace: { channels: Object.fromEntries(Object.entries(channels).map(([name, list]) => [name, [...new Set(list.map(each => each.item))]])), fused: fusedOrder } } : {}),
+    ...(input.trace ? { trace: { channels: Object.fromEntries(Object.entries(channels).map(([name, list]) => [name, [...new Set(list.map(each => each.item))]])), fused } } : {}),
   };
 }
 
