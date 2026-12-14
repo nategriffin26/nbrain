@@ -83,13 +83,28 @@ class Sql {
   add(value: unknown): string { this.params.push(value); return `$${this.params.length}`; }
 }
 
-/** Apply this to every path that can expose an item, including conversation neighbours and record provenance. */
-export function visibleSql(alias: string, privateItems = false): string {
-  const allowed = `${alias}.id NOT IN (SELECT memory.restricted_items())`;
+/** Apply this to every path that can expose an item, including conversation neighbours and record provenance. `unseen`:
+ *  a parameter holding the two id sets below, read once for a whole search (`unseenIds`), in place of the calls. */
+export function visibleSql(alias: string, privateItems = false, unseen?: string): string {
+  const allowed = unseen ? `${alias}.id <> ALL(${unseen}::text[])`
+    : `${alias}.id NOT IN (SELECT memory.restricted_items())${privateItems ? "" : ` AND ${alias}.id NOT IN (SELECT memory.hidden_sources())`}`;
   if (privateItems) return allowed;
-  return `${allowed} AND ${alias}.id NOT IN (SELECT memory.hidden_sources())
+  return `${allowed}
     AND NOT EXISTS (SELECT 1 FROM memory.private v WHERE v.target = 'thread:' || ${alias}.source || ':' || ${alias}.thread OR v.target = 'session:' || CASE WHEN ${alias}.source = 'chat' THEN 'dr:' ELSE '' END || ${alias}.thread)`;
 }
+
+/** visibleSql's id sets, read once for one search: memory.restricted_items() and, unless private items are let in,
+ *  memory.hidden_sources(). Each costs ~0.1 s in every statement that calls it (memory.hidden_session_ids, live), and
+ *  memory-mcp's reader also pays restricted_items() in the row policy of every table it reads. A null in either set
+ *  hides everything under `<> ALL` exactly as under `NOT IN`. */
+async function unseenIds(pool: Pool, privateItems = false): Promise<(string | null)[]> {
+  const { rows } = await pool.query<{ id: string | null }>(`SELECT memory.restricted_items() AS id${privateItems ? "" : " UNION SELECT memory.hidden_sources()"}`);
+  return rows.map(row => row.id);
+}
+
+/** What one search may show beyond its filters: verification codes only when the query asks for one (`codes`), and
+ *  none of `unseen` (unseenIds). */
+interface Shows { codes: boolean; unseen: (string | null)[] }
 
 /** Superseded typed records remain fetchable history, not current search or changes results. */
 export function currentSql(alias: string): string {
@@ -374,9 +389,9 @@ interface Ranking { channels: Record<string, Ranked[]>; standsFor: Map<string, R
 const inConversation = (row: HitRow) => row.thread !== null && (row.source === "imessage" || row.source === "chat" && row.origin === "context");
 
 /** The conversations of the texts among `rows`, and the bodies of the other items and of `also`. */
-async function evidence(pool: Pool, rows: HitRow[], also: string[], input: SearchInput, includeCodes: boolean): Promise<[Map<string, Line[]>, Map<string, string>]> {
+async function evidence(pool: Pool, rows: HitRow[], also: string[], input: SearchInput, shows: Shows): Promise<[Map<string, Line[]>, Map<string, string>]> {
   const [talk, bodies] = await Promise.all([
-    conversations(pool, rows.filter(inConversation).map(row => row.item_id), input, includeCodes),
+    conversations(pool, rows.filter(inConversation).map(row => row.item_id), input, shows),
     pool.query<{ id: string; body: string }>("SELECT id, body FROM memory.items WHERE id = ANY($1) AND NOT (source = 'imessage' AND thread IS NOT NULL)", [[...rows.map(row => row.item_id), ...also]]),
   ]);
   return [talk, new Map(bodies.rows.map(row => [row.id, row.body]))];
@@ -391,17 +406,21 @@ export async function search(pool: Pool, input: SearchInput, now = new Date()): 
   if (input.exact && !input.query.trim()) return { results: [], nothing_strong: true, ms: Date.now() - started, channels: { exact: 0 } };
   const limit = Math.min(30, Math.max(1, Math.round(input.limit ?? 10)));
   const includeCodes = asksForCode(input.query);
-  const person = input.person?.trim() ? await resolvePerson(pool, input.person) : undefined;
+  const from = input.from ? bound(input.from, false) : undefined;
+  const to = input.to ? bound(input.to, true) : undefined;
+  const [person, unseen, windowed] = await Promise.all([
+    input.person?.trim() ? resolvePerson(pool, input.person) : undefined,
+    unseenIds(pool, input.private),
+    from || to ? recordDated(pool, [[from, to]], input.private) : [],
+  ]);
+  const shows: Shows = { codes: includeCodes, unseen };
   const resolved = person ? { person: person.map(({ id, name, close }) => ({ id, name, ...(close ? { close } : {}) })) } : {};
   const outside = !!input.outside && !!(person || input.source?.length || input.from || input.to);
   const nobody = person?.length === 0;
   if (nobody && !outside) return { results: [], nothing_strong: true, ...resolved, ms: Date.now() - started, channels: {} };
-  const from = input.from ? bound(input.from, false) : undefined;
-  const to = input.to ? bound(input.to, true) : undefined;
-  const windowed = from || to ? await recordDated(pool, [[from, to]], input.private) : [];
   const scope = (filtered: boolean): Scope => {
     const sql = new Sql();
-    const clauses = [...eligibleSql("i", input, includeCodes, sql), visibleSql("i", input.private)];
+    const clauses = [...eligibleSql("i", input, includeCodes, sql), visibleSql("i", input.private, sql.add(unseen))];
     if (input.cards) {
       const card = ["card.item_id = i.id"];
       if (input.cards.kind) card.push(`card.kind = ${sql.add(input.cards.kind)}`);
@@ -420,8 +439,8 @@ export async function search(pool: Pool, input: SearchInput, now = new Date()): 
 
   if (input.exact) {
     const shown = async (rows: HitRow[], count: number) => {
-      const talk = await conversations(pool, rows.filter(inConversation).map(row => row.item_id), input, includeCodes);
-      return renderHits(pool, await groupHits(pool, rows, talk, count, input, includeCodes), [], row => ({ text: row.text, strength: "strong", why: "exact" }), input.query);
+      const talk = await conversations(pool, rows.filter(inConversation).map(row => row.item_id), input, shows);
+      return renderHits(pool, await groupHits(pool, rows, talk, count, input, shows), [], row => ({ text: row.text, strength: "strong", why: "exact" }), input.query);
     };
     const [rows, wideRows] = await Promise.all([nobody ? [] : exactRows(pool, input.query, filtered), wide ? exactRows(pool, input.query, wide) : []]);
     const [results, outsideHits] = await Promise.all([shown(rows, limit),
@@ -528,7 +547,7 @@ export async function search(pool: Pool, input: SearchInput, now = new Date()): 
     const details = await hitRows(pool, order.slice(0, Math.max(JUDGE_TOP, limit * 2)).map(each => each.id));
     const head = order.slice(0, JUDGE_TOP).filter(each => details.has(each.id));
     const rows = [...details.values()];
-    const [talk, body] = await evidence(pool, rows, rows.flatMap(row => best.get(row.item_id)?.record ?? []), input, includeCodes);
+    const [talk, body] = await evidence(pool, rows, rows.flatMap(row => best.get(row.item_id)?.record ?? []), input, shows);
     const relevance = new Map<number, number>();
     const scores = input.judge !== false && workersAiSet() && head.length > 1 ? await judge(input.query, head.map(each => {
       const row = details.get(each.id)!;
@@ -549,7 +568,7 @@ export async function search(pool: Pool, input: SearchInput, now = new Date()): 
     const strengths = new Map(shown.map(row => [row.id, strengthFor(row, talk, body, [...(person ?? []), ...named], relevance.get(row.id))]));
     const strong = (row: HitRow) => strengths.get(row.id)!;
     shown.sort((a, b) => Number(strong(b) === "strong") - Number(strong(a) === "strong"));
-    const entries = await groupHits(pool, shown, talk, limit, input, includeCodes);
+    const entries = await groupHits(pool, shown, talk, limit, input, shows);
     const results = await renderHits(pool, entries, words, row => {
       const record = body.get(best.get(row.item_id)?.record ?? "");
       return {
@@ -565,10 +584,10 @@ export async function search(pool: Pool, input: SearchInput, now = new Date()): 
     const chunks = order.filter(each => items.includes(each.item)).map(each => each.id);
     const found = await hitRows(pool, chunks);
     const rows = chunks.flatMap(id => found.get(id) ?? []);
-    const [talk, body] = await evidence(pool, rows, [], input, includeCodes);
+    const [talk, body] = await evidence(pool, rows, [], input, shows);
     const strong = new Set(rows.filter(row => strengthFor(row, talk, body, namedAll) === "strong").map(row => row.id));
     rows.sort((a, b) => Number(strong.has(b.id)) - Number(strong.has(a.id)));
-    return renderHits(pool, await groupHits(pool, rows, talk, OUTSIDE, input, includeCodes), words, row => ({ text: body.get(row.item_id) ?? row.text, strength: "weak", why: "" }));
+    return renderHits(pool, await groupHits(pool, rows, talk, OUTSIDE, input, shows), words, row => ({ text: body.get(row.item_id) ?? row.text, strength: "weak", why: "" }));
   });
   // each pass goes on to its hits as soon as its own channels are in
   const nothing: Ranking = { channels: {}, standsFor: new Map(), best: new Map(), order: [] };
@@ -587,7 +606,7 @@ interface HitRow { id: number; item_id: string; part: number; start_at: number; 
 
 interface HitGroup { row: HitRow; lines?: Line[]; joined: boolean; more: number; folded: NonNullable<Result["folded"]> }
 
-async function groupHits(pool: Pool, candidates: HitRow[], talk: Map<string, Line[]>, limit: number, input: SearchInput, includeCodes: boolean): Promise<HitGroup[]> {
+async function groupHits(pool: Pool, candidates: HitRow[], talk: Map<string, Line[]>, limit: number, input: SearchInput, shows: Shows): Promise<HitGroup[]> {
   const entries: HitGroup[] = [];
   const shown = new Map<string, HitGroup>();
   const folded = new Map<string, HitGroup>();
@@ -619,7 +638,7 @@ async function groupHits(pool: Pool, candidates: HitRow[], talk: Map<string, Lin
     }
   }
   await Promise.all(entries.filter(entry => entry.joined).map(async entry => {
-    const between = await span(pool, entry.row, entry.lines![0]!.at, entry.lines!.at(-1)!.at, input, includeCodes);
+    const between = await span(pool, entry.row, entry.lines![0]!.at, entry.lines!.at(-1)!.at, input, shows);
     if (between.length <= JOINED_LINES) entry.lines = between;
   }));
   for (const entry of entries) entry.folded.sort((a, b) => a.date.localeCompare(b.date) || a.id.localeCompare(b.id));
@@ -708,19 +727,19 @@ interface Line { id: string; at: Date; who: string; body: string }
 
 const LINE = `m.id, m.at, m.body, CASE WHEN m.from_me THEN ${OWNER_SQL} ELSE coalesce((SELECT p.name FROM memory.item_people r JOIN memory.people p ON p.id = r.person_id WHERE r.item_id = m.id AND r.role = 'sender' AND NOT (p.kind = 'person' AND m.source = 'imessage' AND m.sender ~ '^[0-9]{1,6}$') LIMIT 1), m.sender_name, m.sender, '') END AS who`;
 
-function neighborFilter(input: Pick<SearchInput, "reach" | "private">, params: unknown[], includeCodes = true) {
-  const conditions = [visibleSql("m", input.private)];
-  if (!includeCodes) conditions.push(withoutCodes("m"));
+function neighborFilter(input: Pick<SearchInput, "reach" | "private">, params: unknown[], shows?: Shows) {
+  const conditions = [visibleSql("m", input.private, shows && `$${params.push(shows.unseen)}`)];
+  if (shows && !shows.codes) conditions.push(withoutCodes("m"));
   if (input.reach) conditions.push(reachSql("m", `$${params.push(input.reach.sources)}`, `$${params.push(input.reach.agent)}`));
   return conditions.join(" AND ");
 }
 
 /** Each text's conversation: the messages of its thread BEFORE ahead of it and AFTER behind it within a day, itself included. */
-async function conversations(pool: Pool, ids: string[], input: SearchInput, includeCodes: boolean): Promise<Map<string, Line[]>> {
+async function conversations(pool: Pool, ids: string[], input: SearchInput, shows: Shows): Promise<Map<string, Line[]>> {
   if (ids.length === 0) return new Map();
   const columns = "m.id, m.at, m.from_me, m.sender, m.sender_name, m.body, m.source";
   const params: unknown[] = [ids];
-  const filter = neighborFilter(input, params, includeCodes);
+  const filter = neighborFilter(input, params, shows);
   const { rows } = await pool.query<Line & { hit: string }>(
     `SELECT h.id AS hit, ${LINE}
      FROM memory.items h CROSS JOIN LATERAL (
@@ -735,9 +754,9 @@ async function conversations(pool: Pool, ids: string[], input: SearchInput, incl
 }
 
 /** The messages of a hit's thread from `from` to `to`, one more than JOINED_LINES at most. */
-async function span(pool: Pool, hit: HitRow, from: Date, to: Date, input: SearchInput, includeCodes: boolean): Promise<Line[]> {
+async function span(pool: Pool, hit: HitRow, from: Date, to: Date, input: SearchInput, shows: Shows): Promise<Line[]> {
   const params: unknown[] = [hit.source, hit.thread, from, to];
-  const { rows } = await pool.query<Line>(`SELECT ${LINE} FROM memory.items m WHERE m.source = $1 AND m.thread = $2 AND m.at BETWEEN $3 AND $4 AND ${neighborFilter(input, params, includeCodes)} ORDER BY m.at, m.id LIMIT ${JOINED_LINES + 1}`, params);
+  const { rows } = await pool.query<Line>(`SELECT ${LINE} FROM memory.items m WHERE m.source = $1 AND m.thread = $2 AND m.at BETWEEN $3 AND $4 AND ${neighborFilter(input, params, shows)} ORDER BY m.at, m.id LIMIT ${JOINED_LINES + 1}`, params);
   return rows.map(line => ({ ...line, at: new Date(line.at) }));
 }
 

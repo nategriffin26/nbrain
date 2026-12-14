@@ -544,4 +544,38 @@ describe.runIf(!!process.env.TEST_DATABASE_URL)("literal search and folded histo
       restoreFetch();
     }
   });
+
+  it("keeps private items, private threads and restricted pages out of ranked, exact and outside hits and their conversations, for owner and reader", async () => {
+    await pool.query(`INSERT INTO memory.items(id,source,kind,at,title,body,thread,sender,meta,hash,origin) VALUES
+      ('amber:a','imessage','message','2026-01-07T12:00:00Z','','amber relay check','amber','5550109999','{}','fixture','event'),
+      ('amber:b','imessage','message','2026-01-07T12:05:00Z','','amber relay secret line','amber','5550109999','{}','fixture','event'),
+      ('amber:c','imessage','message','2026-01-07T12:10:00Z','','amber relay done','amber','5550109999','{}','fixture','event'),
+      ('mail:amber','gmail','message','2026-01-07T13:00:00Z','Amber','amber relay secret mail','amber-hidden',null,'{}','fixture','event'),
+      ('page:amber','note','note','2026-01-07T14:00:00Z','','amber relay secret page',null,null,'{}','fixture','page');
+      INSERT INTO memory.chunks(item_id,part,start_at,end_at,heading,people,context,text,embed_hash,embedding)
+      SELECT id,0,0,length(body),title,'','',body,'fixture',array_fill(0.01::real,ARRAY[1024])::halfvec FROM memory.items WHERE id LIKE '%amber%';
+      INSERT INTO memory.private(target,by) VALUES ('amber:b','test'),('thread:gmail:amber-hidden','test')`);
+    const reader = new pg.Pool({ connectionString: url, options: "-c role=memory_reader" });
+    fakeModels(vectors);
+    const secret = (result: SearchResult) => [...result.results, ...result.outside_filters ?? []].filter(hit => /secret/.test(hit.quote) || ["amber:b", "mail:amber", "page:amber"].includes(hit.id));
+    try {
+      for (const db of [pool, reader]) {
+        const ranked = await search(db, { query: "amber relay", judge: false, limit: 30 });
+        expect(ranked.results.map(hit => hit.id)).toContain("amber:a");
+        expect(secret(ranked)).toEqual([]);
+        expect(secret(await search(db, { query: "amber relay", source: ["saved"], judge: false, outside: true }))).toEqual([]);
+        expect(secret(await search(db, { query: "amber relay", exact: true }))).toEqual([]);
+        expect(secret(await search(db, { query: "amber relay", exact: true, source: ["saved"], outside: true }))).toEqual([]);
+        // private: true lets in what the owner marked private, never a restricted page
+        const marked = await search(db, { query: "amber relay", judge: false, limit: 30, private: true });
+        expect(marked.results.map(hit => hit.quote).join(" ")).toContain("secret line");
+        expect(marked.results.map(hit => hit.id)).toContain("mail:amber");
+        expect(marked.results.map(hit => hit.id)).not.toContain("page:amber");
+      }
+    } finally {
+      restoreFetch();
+      await reader.end();
+      await pool.query("DELETE FROM memory.private WHERE target IN ('amber:b','thread:gmail:amber-hidden'); DELETE FROM memory.items WHERE id LIKE '%amber%'");
+    }
+  });
 });
