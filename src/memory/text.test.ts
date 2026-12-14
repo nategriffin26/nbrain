@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { chunkBody, dateMention, queryWords, quoteOf } from "./text.js";
+import { chunkBody, dateMention, queryWords, quoteOf, quoteWindow } from "./text.js";
 
 // Monday Oct 19 2026, evening in the test zone
 const now = new Date(2026, 9, 19, 20, 15);
@@ -45,4 +45,9 @@ it("never cuts an emoji in half: a lone surrogate can fail a model call", () => 
 it("quotes where the most query words meet, not where the first one is", () => {
   const body = `Plan for the week. ${"filler words here. ".repeat(80)}The plan document is linked at github.com/x/PLAN.md for the project.`;
   expect(quoteOf(body, ["plan", "document", "linked", "github"], 120)).toContain("github.com/x/PLAN.md");
+});
+
+it("quotes a text that fits whole, from its start, even when the query's words sit at its end", () => {
+  const text = `Order total $27.49 ${"x ".repeat(300)}refund issued`;
+  expect(quoteWindow(text, ["refund"], 2400)).toEqual({ start: 0, quote: text.replace(/\s+/g, " ").trim() });
 });

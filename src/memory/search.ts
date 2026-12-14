@@ -54,6 +54,10 @@ const JUDGE_STRONG = 0.5;
 const JUDGE_CRITERIA = { true: "it holds what the query asks for: the answer, or the very item the query is looking for", false: "it only shares words, people or topic with the query" };
 const Answers = z.object({ answers: z.record(z.string(), z.object({ noul: z.number() })) });
 const QUOTE_CHARS = 600;
+/** The first FULL_TOP hits that are not text conversations quote up to FULL_CHARS: a whole receipt, notice or chat turn
+ *  instead of the 600 characters where the query's words meet, so the answer is on screen without a fetch. */
+const FULL_TOP = 3;
+const FULL_CHARS = 2400;
 /** A text hit's conversation: the messages of its thread this many before and after it, within a day, each cut at TEXT_CHARS. */
 const BEFORE = 2;
 const AFTER = 3;
@@ -519,11 +523,15 @@ async function exactSearch(pool: Pool, input: SearchInput, where: string, sql: S
 async function renderHits(pool: Pool, entries: HitGroup[], words: string[],
   describe: (row: HitRow) => Pick<Result, "strength" | "why" | "record" | "context"> & { text: string }, exact?: string): Promise<Result[]> {
   const offsets = new Map<string, number>();
+  let full = 0;
   const results = entries.map(({ row, lines, more, folded }): Result => {
     const { text: document, ...details } = describe(row);
     const text = lines?.find(line => line.id === row.item_id)?.body ?? document;
-    const passage = exact === undefined ? quoteWindow(text || row.title, words, QUOTE_CHARS, row.start_at)
-      : exactQuote(text, exact) ?? exactQuote(row.title, exact) ?? { quote: "", start: 0 };
+    // the first FULL_TOP hits that are not conversations show enough of their item to answer from: all of it when it
+    // fits, else a wide window; an exact match only in the title quotes the item's opening, since the title is shown
+    const chars = !lines && full++ < FULL_TOP ? FULL_CHARS : QUOTE_CHARS;
+    const passage = exact === undefined ? quoteWindow(text || row.title, words, chars, row.start_at)
+      : exactQuote(text, exact, chars) ?? quoteWindow(text || row.title, [], chars);
     if (text.length > PAGE_CHARS) offsets.set(row.item_id, passage.start);
     return {
       id: row.item_id, chunk: row.item_id, title: row.title, date: row.at.toISOString(), who: row.who, source: row.source, kind: row.kind,
@@ -542,11 +550,11 @@ async function renderHits(pool: Pool, entries: HitGroup[], words: string[],
   return results;
 }
 
-function exactQuote(text: string, query: string): { start: number; quote: string } | undefined {
+function exactQuote(text: string, query: string, chars = QUOTE_CHARS): { start: number; quote: string } | undefined {
   const match = new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "iu").exec(text);
   if (!match) return undefined;
-  const start = Math.max(0, match.index - Math.round(QUOTE_CHARS / 5));
-  const end = Math.max(start + QUOTE_CHARS, match.index + match[0].length);
+  const start = text.length <= chars ? 0 : Math.max(0, match.index - Math.round(chars / 5));
+  const end = Math.max(start + chars, match.index + match[0].length);
   return { start, quote: `${start ? "…" : ""}${cleanText(text.slice(start, end)).replace(/\s+/g, " ").trim()}${end < text.length ? "…" : ""}`.toWellFormed() };
 }
 
@@ -659,7 +667,7 @@ export async function read(pool: Pool, id: string, page?: number, access: { priv
   const at = page ?? (target ? pages.findLastIndex(start => start <= target.start_at) : 0);
   if (!Number.isInteger(at) || at < 0 || at >= pages.length) throw new CallerError(`${itemId} has ${pages.length} page${pages.length === 1 ? "" : "s"} (0-based).`);
   // Include the rest of a cited passage across a page break. Explicit pages stay disjoint.
-  const end = Math.max(pages[at + 1] ?? item.body.length, target && page === undefined ? target.end_at + QUOTE_CHARS : 0);
+  const end = Math.max(pages[at + 1] ?? item.body.length, target && page === undefined ? target.end_at + FULL_CHARS : 0);
   const { rows: people } = await pool.query<{ role: string; name: string }>("SELECT r.role, p.name FROM memory.item_people r JOIN memory.people p ON p.id = r.person_id JOIN memory.items i ON i.id = r.item_id WHERE r.item_id = $1 AND NOT (r.role = 'sender' AND p.kind = 'person' AND i.source = 'imessage' AND i.sender ~ '^[0-9]{1,6}$') ORDER BY r.role, p.name", [itemId]);
   const result: Record<string, unknown> = {
     id: item.id, title: item.title || item.thread_title || item.source, source: item.source, kind: item.kind, date: item.at, url: item.url ?? undefined,

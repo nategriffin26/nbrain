@@ -127,7 +127,7 @@ describe.runIf(!!process.env.TEST_DATABASE_URL)("literal search and folded histo
       ["mail-ordered", "gmail", "2026-01-01T12:00:00Z", "Ordered: copper lantern", "copper lantern ordered", "order"],
       ["text-one", "imessage", "2026-01-02T12:00:00Z", "", "cerulean hinge ready", "chat"],
       ["text-two", "imessage", "2026-01-02T12:10:00Z", "", "cerulean hinge collected", "chat"],
-      ["window", "note", "2026-01-05T12:00:00Z", "", `${"prefix ".repeat(150)}FIRST cerulean hinge${" filler".repeat(150)}SECOND cerulean hinge cerulean hinge`, null],
+      ["window", "note", "2026-01-05T12:00:00Z", "", `${"prefix ".repeat(150)}FIRST cerulean hinge${" filler".repeat(400)}SECOND cerulean hinge cerulean hinge`, null],
     ];
     for (const [id, source, at, title, body, thread] of items) {
       await pool.query(`INSERT INTO memory.items (id,source,kind,at,title,body,thread,hash,origin) VALUES ($1,$2,'message',$3,$4,$5,$6,'fixture','event')`, [id, source, at, title, body, thread]);
