@@ -1,7 +1,22 @@
 // The one writer of brain.events and brain.cursors for the connectors. An event is deduped on (source, external_id);
 // a read that sees the same source item again changes nothing unless its content changed.
-import type { Pool } from "pg";
+import type { Pool, PoolClient } from "pg";
 import { redactValue } from "../sessions/redact.js";
+
+/** The lock ingest holds while its loops run. A repair whose writes the loops must not see half done (repair-times)
+ *  takes it without waiting and refuses while ingest holds it; ingest waits for it. Answers the holding connection (its
+ *  `release(true)` lets go), or undefined when `wait` is false and someone else holds it. */
+export async function ingestLock(pool: Pool, wait: boolean): Promise<PoolClient | undefined> {
+  const client = await pool.connect();
+  if (wait) {
+    await client.query("SELECT pg_advisory_lock(hashtext('nbrain ingest'))");
+    return client;
+  }
+  if ((await client.query<{ held: boolean }>("SELECT pg_try_advisory_lock(hashtext('nbrain ingest')) AS held")).rows[0]!.held) return client;
+  client.release();
+  return undefined;
+}
+
 /** What the connectors and captures write. */
 export type EventKind = "mail.received" | "mail.sent" | "text.received" | "text.sent" | "calendar.changed" | "x.bookmark" | "capture" | "chat.turn" | "work.turn" | "source.silent";
 export type EventRoute = "memory" | "knowledge" | "ledger" | "brief" | "drop";

@@ -43,8 +43,8 @@ export function itemOfEvent(event: Pick<NewEvent, "kind" | "at" | "title" | "bod
       const start = text(data.start);
       // Removal changes only metadata upstream. Include it in the indexed text and hence the content hash.
       const title = data.deleted === true ? `Removed from calendar: ${base.title}` : base.title;
-      const lines = [title, event.body, text(data.location) && `Location: ${data.location}`, text(data.notes)].filter(Boolean);
-      return { ...base, id: `calendar:${event.external_id}`, source: "calendar", kind: "event", title, at: start ? new Date(start) : base.at, body: lines.join("\n") };
+      // The connector's body already carries the location and notes.
+      return { ...base, id: `calendar:${event.external_id}`, source: "calendar", kind: "event", title, at: start ? new Date(start) : base.at, body: [title, event.body].filter(Boolean).join("\n") };
     }
     case "x.bookmark":
       return { ...base, id: `x:${event.external_id}`, source: "x", kind: "post", sender: text(data.author) && `@${data.author}` };

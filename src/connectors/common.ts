@@ -22,6 +22,8 @@ export function htmlText(html: string): string {
   for (const node of document.querySelectorAll("head, style, script, template")) node.remove();
   for (const node of document.querySelectorAll("br, p, div, tr, li, h1, h2, h3, h4, h5, h6, blockquote")) node.append("\n");
   for (const cell of document.querySelectorAll("td, th")) cell.append(" ");
+  // Prices set as $27<sup>49</sup> read $27.49.
+  for (const sup of document.querySelectorAll("sup")) if (/^\d\d$/.test(sup.textContent ?? "") && /\d$/.test(sup.previousSibling?.textContent ?? "")) sup.prepend(".");
   // An HTML part can be a fragment, with no body element.
   return Array.from(document.childNodes, node => node.nodeType === 8 ? "" : node.textContent).join("").trim();
 }

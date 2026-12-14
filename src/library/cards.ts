@@ -152,13 +152,18 @@ async function uncarded(pool: Pool, id: string): Promise<void> {
   await pool.query("INSERT INTO memory.uncarded (item_id, hash) SELECT id, hash FROM memory.items WHERE id = $1 ON CONFLICT (item_id) DO UPDATE SET hash = excluded.hash, at = now()", [id]);
 }
 
-/** Rewrites the item's chunk contexts: the card's what and why on every chunk, then a saved page's own context, tags and reason. */
-async function rewrite(pool: Pool, row: ItemRow, card: Draft | undefined, enriched: Enriched | undefined, model: string): Promise<void> {
+/** Each chunk's context line: the card's what and why, then a saved page's own context, tags and reason. */
+export function cardContexts(row: Pick<ItemRow, "body" | "meta">, card: Pick<Draft, "what" | "why"> | undefined, enriched?: Enriched): Map<string, string> {
   const cardLine = card ? `${card.what} ${card.why}` : "";
   const tagLine = enriched ? `Tags: ${enriched.tags.join(", ")}.` : "";
   const why = textOf(row.meta.why);
-  const contexts = new Map(chunkBody(row.body).map(chunk => [`${chunk.part}:${sha256(chunk.text)}`,
+  return new Map(chunkBody(row.body).map(chunk => [`${chunk.part}:${sha256(chunk.text)}`,
     [cardLine, enriched?.contexts.get(chunk.part), tagLine, why ? `Saved because: ${why}` : ""].filter(Boolean).join(" ")]));
+}
+
+/** Rewrites the item's chunk contexts (cardContexts). */
+async function rewrite(pool: Pool, row: ItemRow, card: Draft | undefined, enriched: Enriched | undefined, model: string): Promise<void> {
+  const contexts = cardContexts(row, card, enriched);
   const meta = enriched ? { ...row.meta, summary: enriched.summary, tags: enriched.tags, enriched: { model, at: new Date().toISOString() } } : row.meta;
   await writeRow(pool, row, meta, contexts);
 }
@@ -192,17 +197,21 @@ export async function correctCard(pool: Pool, id: string, fields: { what?: strin
 
 const ITEM_COLUMNS = "i.id, i.source, i.kind, i.ext_id, i.thread, i.thread_title, i.title, i.at, i.sender, i.sender_name, i.recipients, i.from_me, i.url, i.body, i.meta, i.origin, i.event_id, i.agent";
 
-/** Bookmarks and saved pages not yet read at their current version, newest first; private ones never. */
-export async function pendingItems(pool: Pool, limit: number): Promise<ItemRow[]> {
-  const { rows } = await pool.query<ItemRow>(
-    `SELECT ${ITEM_COLUMNS}
-     FROM memory.items i
-     WHERE i.source = ANY($1)
+/** Item `i` of a source in $1 is not yet read at its current version; a private one never is. */
+const PENDING = `i.source = ANY($1)
        AND NOT EXISTS (SELECT 1 FROM memory.cards c WHERE c.item_id = i.id AND c.hash = i.hash)
        AND NOT EXISTS (SELECT 1 FROM memory.uncarded u WHERE u.item_id = i.id AND u.hash = i.hash)
-       AND ${visibleSql("i")}
-     ORDER BY i.at DESC LIMIT $2`, [CARD_SOURCES, limit]);
+       AND ${visibleSql("i")}`;
+
+/** Bookmarks and saved pages not yet read at their current version, newest first; private ones never. */
+export async function pendingItems(pool: Pool, limit: number): Promise<ItemRow[]> {
+  const { rows } = await pool.query<ItemRow>(`SELECT ${ITEM_COLUMNS} FROM memory.items i WHERE ${PENDING} ORDER BY i.at DESC LIMIT $2`, [CARD_SOURCES, limit]);
   return rows;
+}
+
+/** How many items of `sources` the library has yet to read at their current version. */
+export async function pendingCount(pool: Pool, sources: readonly string[]): Promise<number> {
+  return (await pool.query<{ n: number }>(`SELECT count(*)::int AS n FROM memory.items i WHERE ${PENDING}`, [sources])).rows[0]!.n;
 }
 
 /** Cards (or skips) for bookmarks and saved pages not yet read, a few side by side, until `deadline` (epoch ms) or none

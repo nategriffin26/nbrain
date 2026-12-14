@@ -26,10 +26,11 @@ it("keeps only what is shaped like a value", () => {
     .toEqual({ kind: "paid", org: null, amount: 1456, due_date: null, paid_date: "2026-02-03", starts_at: "2026-02-05T12:00", ref: null });
 });
 
-it("reads none, a refusal and prose as no record", () => {
-  expect(parseExtracted('{"kind":"none","org":null,"amount":null,"due_date":null,"paid_date":null,"starts_at":null,"ref":null}')).toBeUndefined();
+it("reads none as no record, and tells prose or a broken object from it", () => {
+  expect(parseExtracted('{"kind":"none","org":null,"amount":null,"due_date":null,"paid_date":null,"starts_at":null,"ref":null}')).toBeNull();
   expect(parseExtracted("I can't help with that.")).toBeUndefined();
   expect(parseExtracted("{not json}")).toBeUndefined();
+  expect(parseExtracted('{"kind":"maybe"}')).toBeUndefined();
 });
 
 it("shows the model a mail or text with its local receipt time, sender and capped body", () => {
@@ -256,5 +257,34 @@ it.runIf(!!process.env.TEST_DATABASE_URL)("bug: a reaction's timestamp made ever
       VALUES ('sms', 'imessage', 'message', '2026-10-01', $1, 'sms', 'event')`, [body]);
     expect(await extractRecords(pool, later())).toBe(0);
     expect((await pool.query("SELECT state FROM memory.extracted")).rows).toEqual([{ state: "skipped" }]);
+  } finally { await pool.end(); }
+});
+
+it.runIf(!!process.env.TEST_DATABASE_URL)("bug: an answer that was neither a record nor none deleted the record a re-read item had; it stays, and the read is tried again", async () => {
+  const pool = await threeNotices("records_unusable");
+  try {
+    answers.set(BODIES.b, "Sorry, I could not read that message.");
+    await reread(pool, "b");
+    await extractRecords(pool, later());
+    expect(await rows(pool)).toEqual([
+      { id: "rec:a", supersedes: null, superseded_by: "rec:b", amount: 10 },
+      { id: "rec:b", supersedes: "rec:a", superseded_by: "rec:c", amount: 10 },
+      { id: "rec:c", supersedes: "rec:b", superseded_by: null, amount: 10 },
+    ]);
+    expect((await pool.query("SELECT state FROM memory.extracted WHERE item_id = 'b'")).rows).toEqual([{ state: "failed" }]);
+  } finally { await pool.end(); }
+}, 60_000);
+
+it.runIf(!!process.env.TEST_DATABASE_URL)("bug: a rewritten mail in a marketing tab lost the record the model had read from it without a read; it is read again", async () => {
+  const { pool } = await freshDatabase("records_tab");
+  try {
+    const before = "Acme invoice $10 due Oct 5", after = "Acme invoice $10 due Oct 5, with the line items";
+    await pool.query("INSERT INTO memory.items (id, source, kind, title, at, body, hash, origin, meta) VALUES ('a', 'gmail', 'message', 'Thanks from Acme', '2026-10-01', $1, 'v1', 'event', '{\"labels\":[\"CATEGORY_PROMOTIONS\"]}')", [before]);
+    await pool.query("INSERT INTO memory.records (id, item_id, type, org, amount, at, extractor, same_as) VALUES ('rec:a', 'a', 'bill', 'Acme', 10, '2026-10-01', 'extraction:test-model', 'bill|acme|10|2026-10-05')");
+    await pool.query("INSERT INTO memory.extracted (item_id, hash, state) VALUES ('a', 'v1', 'read')");
+    await pool.query("UPDATE memory.items SET body = $1, hash = 'v2' WHERE id = 'a'", [after]);
+    answers.set(after, '{"kind":"due","org":"Acme","amount":12,"due_date":"2026-10-05"}');
+    expect(await extractRecords(pool, later())).toBe(1);
+    expect((await rows(pool)).map(row => [row.id, row.amount])).toEqual([["rec:a", 12]]);
   } finally { await pool.end(); }
 });

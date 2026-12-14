@@ -121,6 +121,13 @@ function embedInput(context: string, heading: string, at: Date, people: string, 
   return `${head.join("\n")}\n${text}`.slice(0, EMBED_CHARS);
 }
 
+/** An item's version: its text, date, people and title as the index embeds them. The library's cards and skips and the
+ *  records loop's reads are keyed on it. The mark joins only when set, so marking an item rewrites it and every unmarked
+ *  item keeps its hash. */
+export const itemHash = (item: Pick<ItemInput, "title" | "at" | "body" | "people" | "handles" | "thread_title" | "agent" | "origin" | "meta">): string =>
+  sha256(JSON.stringify([cleanText(item.title), item.at.toISOString(), cleanText(item.body), item.people ?? [], item.handles ?? [], item.thread_title ?? null,
+    ...(item.agent ? [item.agent] : []), ...(item.origin === "page" ? [item.meta?.citations] : [])]));
+
 /**
  * Write `items`: an unchanged one (same hash) is skipped; a changed one gets its people and chunks rewritten, keeping the
  * vectors of chunks whose embedding input did not change. An imported item never replaces an event's copy of the same
@@ -143,9 +150,7 @@ export async function writeItems(pool: Pool, items: readonly ItemInput[]): Promi
   const changed: (ItemInput & { hash: string })[] = [];
   for (const raw of items) {
     const item = { ...raw, title: cleanText(raw.title), body: cleanText(raw.body) };
-    // the mark joins the hash only when set, so marking an item rewrites it and every unmarked item keeps its hash
-    const hash = sha256(JSON.stringify([item.title, item.at.toISOString(), item.body, item.people ?? [], item.handles ?? [], item.thread_title ?? null,
-      ...(item.agent ? [item.agent] : []), ...(item.origin === "page" ? [item.meta?.citations] : [])]));
+    const hash = itemHash(raw);
     const have = byId.get(item.id) ?? (item.ext_id ? byExt.get(`${item.source}\u0000${item.ext_id}`) : undefined);
     if ((have?.hash === hash && !item.force) || (have?.origin === "event" && item.origin === "context")) continue;
     changed.push({ ...item, id: have?.id ?? item.id, hash });

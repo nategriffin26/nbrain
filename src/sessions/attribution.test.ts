@@ -17,6 +17,13 @@ it("does not cut a human's headings unless the launcher added its report instruc
   expect(workerTask(`<attachment>\n${loop}`)).toContain(loop);
 });
 
+it("takes a launcher's one-line pointer to BRIEF.md as a launch, and the same words inside a longer message as the owner's", () => {
+  const pointer = "Read BRIEF.md in this folder and do it. Follow its finish contract.";
+  expect(workerTask(pointer)).toBe(pointer);
+  expect(workerTask(`^[[200~${pointer}\n`)).not.toBeNull();
+  expect(workerTask(`${pointer} Then tell me what changed.`)).toBeNull();
+});
+
 it.runIf(!!process.env.TEST_DATABASE_URL)("corrects a clipped launch once without replaying history as new evidence or losing the owner's reply", async () => {
   const { pool } = await freshDatabase("launches");
   fakeModels(call => embedding(call.body.text!));

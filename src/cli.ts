@@ -15,6 +15,8 @@ const COMMANDS: Record<string, Command> = {
   now: ["write now.md now  [--dry-run]", async () => (await import("./now.js")).nowCommand],
   weekly: ["print this week's Sunday message  [--send]", async () => (await import("./weekly.js")).weeklyCommand],
   omp: ["read new omp sessions now", async () => (await import("./connectors/omp.js")).ompCommand],
+  "repair-mail": ["read stored mail again; list (or with --apply rewrite) each text the reader now gets more from, or put a backup back  [--since <date>] [--until <date>] [--ids <file>] [--apply] | --restore <backup> [--apply]", async () => (await import("./connectors/repair-mail.js")).repairMailCommand],
+  "repair-times": ["date stored bookmarks by their post and end stored all-day events after their last day, with ingest stopped  [--apply]", async () => (await import("./connectors/repair-times.js")).repairTimesCommand],
   "session-ingest": ["archive and index new or changed harness sessions and bot threads", async () => (await import("./sessions/cli.js")).sessionIngestCommand],
   eval: ["four-layer eval: where each answer is lost  [questions.json] [--no-judge]", async () => (await import("./eval/recall.js")).evalCommand],
 };

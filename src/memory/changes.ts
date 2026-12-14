@@ -28,7 +28,9 @@ export async function changes(pool: Pool, input: { since: string; source?: strin
   const since = parseSince(input.since, now).toISOString();
   const params: unknown[] = [since, now];
   const add = (value: unknown) => { params.push(value); return `$${params.length}`; };
-  const where = ["i.at >= $1", "i.at <= $2", "i.source <> 'memory'", currentSql("i")];
+  // what came in: a bookmark when it was found (it is dated by its post, which can be months older), the rest by time
+  const arrived = "coalesce((i.meta->>'bookmark_found_at')::timestamptz, i.at)";
+  const where = [`(i.at >= $1 OR i.source = 'x' AND i.meta ? 'bookmark_found_at')`, `${arrived} >= $1`, `${arrived} <= $2`, "i.source <> 'memory'", currentSql("i")];
   if (!input.private) where.push(visibleSql("i"));
   if (input.reach) where.push(reachSql("i", add(input.reach.sources), add(input.reach.agent)));
   if (input.source?.length) where.push(`i.source = ANY(${add(input.source)})`);
@@ -39,11 +41,11 @@ export async function changes(pool: Pool, input: { since: string; source?: strin
   }
   const { rows } = await pool.query<{ source: string; thread: string | null; title: string; who: string; first: Date; last: Date; count: string; total: string; id: string; body: string }>(`
     WITH grouped AS (
-      SELECT i.source, i.thread, (array_agg(coalesce(nullif(i.title,''),i.thread_title,i.source) ORDER BY i.at DESC, i.id))[1] AS title,
+      SELECT i.source, i.thread, (array_agg(coalesce(nullif(i.title,''),i.thread_title,i.source) ORDER BY ${arrived} DESC, i.id))[1] AS title,
         string_agg(DISTINCT CASE WHEN i.from_me THEN ${add(OWNER.name)} ELSE coalesce((SELECT p.name FROM memory.item_people r JOIN memory.people p ON p.id = r.person_id WHERE r.item_id = i.id AND r.role = 'sender' AND NOT (p.kind = 'person' AND i.source = 'imessage' AND i.sender ~ '^[0-9]{1,6}$') LIMIT 1), i.sender_name, i.sender, '') END, ', ') AS who,
-        min(i.at) AS first, max(i.at) AS last, count(*) AS count,
-        (array_agg(i.id ORDER BY i.at DESC, i.id))[1] AS id,
-        (array_agg(i.body ORDER BY i.at DESC, i.id))[1] AS body
+        min(${arrived}) AS first, max(${arrived}) AS last, count(*) AS count,
+        (array_agg(i.id ORDER BY ${arrived} DESC, i.id))[1] AS id,
+        (array_agg(i.body ORDER BY ${arrived} DESC, i.id))[1] AS body
       FROM memory.items i WHERE ${where.join(" AND ")} GROUP BY i.source, i.thread, CASE WHEN i.thread IS NULL THEN i.id END
     ) SELECT *, sum(count) OVER (PARTITION BY source) AS total FROM grouped ORDER BY last DESC, id`, params);
   const counts = Object.fromEntries(rows.map(row => [row.source, Number(row.total)]));

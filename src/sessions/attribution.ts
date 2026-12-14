@@ -4,6 +4,8 @@ const REPORT = /\n\n## Report to the originating [^\n]+ thread\n(?:Your bridge a
 const NOTES = /\n\n## How [^\n]+ works \(from [^\n]+ notes\)\n/;
 const DECISIONS = "\n\n## Decisions and notes that apply to this work\n";
 const SCHEDULED = /^# [^\n]+ owner run \S+\n\nYou are one run of [^\n]+ owner: a standing loop that works toward [^\n]+ outcomes overnight, one fresh worker per run\./;
+// A launcher that writes the brief to BRIEF.md in the worker's folder opens the session with this line alone.
+const BRIEF_FILE = /^Read BRIEF\.md in this folder and do it\. Follow its finish contract\.$/;
 
 /** On a session's opening message only. The archive retains the full launch, including its instructions. */
 export function workerTask(text: string): string | null {
@@ -15,5 +17,6 @@ export function workerTask(text: string): string | null {
     return brief.slice(0, notes?.index ?? (decisions < 0 ? brief.length : decisions)).trimEnd();
   }
   // Earlier scheduled launches had their own envelope, sometimes inside an attachment or bracketed paste.
-  return SCHEDULED.test(text.replace(/^(?:<attachment>\n|\x1b\[200~|\^\[\[200~)/, "")) ? text : null;
+  const opening = text.replace(/^(?:<attachment>\n|\x1b\[200~|\^\[\[200~)/, "");
+  return SCHEDULED.test(opening) || BRIEF_FILE.test(opening.trim()) ? text : null;
 }

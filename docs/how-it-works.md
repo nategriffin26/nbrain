@@ -10,14 +10,16 @@ Connectors run only when named in `CONNECTORS`. Each keeps its position in `brai
 
 | Connector | Reads | Every |
 |---|---|---|
-| `gmail` | New mail through the `gmail` app in [Executor](https://executor.sh), skipping drafts and spam | 1 min |
+| `gmail` | New mail through the `gmail` app in [Executor](https://executor.sh), skipping drafts and spam. A mail's text is its plain part (read as HTML when it holds markup), unless the HTML part's text has twice its words or more distinct money figures | 1 min |
 | `imessage` | Messages through Executor's `apple-messages` app; once an hour the last 48 hours again, so later reactions and edits land | 1 min |
 | `calendar` | Executor's `apple-calendar` app, a week back to 30 days ahead, read whole; a missing upcoming event is marked deleted | 5 min |
 | `x` | New bookmarks through `xurl`, stopping at the first one already known; the first run only records where the bookmarks are | 06:45 and 17:45 |
 | `omp` | Typed turns and worker launches in top-level omp sessions, each with the answer that closed it. Launches appear as `Worker brief`, without the launcher's appended notes and reporting instructions. | 5 min |
 | `sessions` | Full transcripts and nested subagents from omp, Claude Code, Codex, opencode and Dross threads | 5 min |
 
-Each X bookmark is hydrated from free sources: the post, its thread and parents, quotes, the article, replies, linked pages (through the rendering page reader, `PAGE_READER`) and a model's description of each image.
+Each X bookmark is hydrated from free sources: the post, its thread and parents, quotes, the article, replies, linked pages (through the rendering page reader, `PAGE_READER`) and a model's description of each image. It is dated by its post; X gives no bookmark time, so `bookmark_found_at` records the read that first listed it.
+
+Bookmarks and all-day events stored by older versions need one repair after updating, with ingest stopped: `nbrain repair-times --apply` (setup.md, Repairs). It dates each bookmark by its post and moves its library card or skip to the new date, and ends each all-day event when the day after its last day starts. Running it twice changes nothing.
 
 These arrive without a connector:
 
@@ -30,7 +32,7 @@ An item can be marked as one agent's part of the record (`memory.items.agent`): 
 
 ### Capture
 
-Any agent with write scope can call `save`; from a shell, `nbrain save <url> --why "…"`, or `nbrain save -` for text on stdin. Each kind of input has its own reader:
+Any agent with write scope can call `save`; from a shell, `nbrain save <url> --why "…"`, or `nbrain save -` for text on stdin. A save from a shell is signed by the coding agent whose shell runs it (`omp`, `claude-code`, or `agent` for another that sets `AGENT`), and by you only at your own terminal. Each kind of input has its own reader:
 
 - X posts are hydrated like bookmarks.
 - YouTube goes through `yt-dlp`: title, channel, description and the caption transcript.
