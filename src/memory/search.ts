@@ -151,13 +151,13 @@ function bound(value: string, end: boolean): Date {
   return end && /^\d{4}-\d{2}-\d{2}$/.test(value.trim()) ? new Date(date.getFullYear(), date.getMonth(), date.getDate() + 1) : date;
 }
 
-/** The items a record dates in the from/to window (a bill due, an appointment): the item it was read from and the
- *  record's own item, so a bill mailed before the window but due in it is found. Read first and passed to the search as
- *  a list: as a subquery ORed into the window, it kept the date test off its index (a vector search took 3.4 s, not 0.1). */
-async function recordDated(pool: Pool, from: Date | undefined, to: Date | undefined): Promise<string[]> {
+/** The items a record dates in any of `ranges` (a bill due, an appointment): the item it was read from and the record's
+ *  own item, so a bill mailed before a window but due in it counts as in it. Read first and passed to the search as a
+ *  list: as a subquery ORed into the window, it kept the date test off its index (a vector search took 3.4 s, not 0.1). */
+async function recordDated(pool: Pool, ranges: readonly (readonly [Date | undefined, Date | undefined])[]): Promise<string[]> {
   const sql = new Sql();
-  const within = (column: string) => [from && `${column} >= ${sql.add(from)}`, to && `${column} < ${sql.add(to)}`].filter(Boolean).join(" AND ");
-  const { rows } = await pool.query<{ id: string }>(`SELECT DISTINCT unnest(ARRAY[r.id, r.item_id]) AS id FROM memory.records r WHERE (${within("r.due_at")}) OR (${within("r.start_at")})`, sql.params);
+  const within = (column: string) => ranges.map(([from, to]) => `(${[from && `${column} >= ${sql.add(from)}`, to && `${column} < ${sql.add(to)}`].filter(Boolean).join(" AND ")})`);
+  const { rows } = await pool.query<{ id: string }>(`SELECT DISTINCT unnest(ARRAY[r.id, r.item_id]) AS id FROM memory.records r WHERE ${[...within("r.due_at"), ...within("r.start_at")].join(" OR ")}`, sql.params);
   return rows.map(row => row.id);
 }
 
@@ -254,8 +254,8 @@ async function wordChannel(pool: Pool, words: string[], where: string, sql: Sql,
 }
 
 /** Items dated in the mention's ranges, or chunks naming one of its days dated within a year of them. */
-function inDates(date: DateMention, sql: Sql): string {
-  const ranges = date.ranges.map(([from, to]) => `(i.at >= ${sql.add(from)} AND i.at < ${sql.add(to)})`);
+function inDates(date: DateMention, sql: Sql, dated: string[]): string {
+  const ranges = [...date.ranges.map(([from, to]) => `(i.at >= ${sql.add(from)} AND i.at < ${sql.add(to)})`), `i.id = ANY(${sql.add(dated)})`];
   const named = date.phrases.slice(0, 16).map(phrase => `c.text ### ${sql.add(phrase)}::text`);
   if (named.length === 0) return ` AND (${ranges.join(" OR ")})`;
   const year = 365 * 24 * 3600 * 1000;
@@ -371,7 +371,7 @@ export async function search(pool: Pool, input: SearchInput, now = new Date()): 
   if (input.from || input.to) {
     const from = input.from ? bound(input.from, false) : undefined;
     const to = input.to ? bound(input.to, true) : undefined;
-    const dated = await recordDated(pool, from, to);
+    const dated = await recordDated(pool, [[from, to]]);
     clauses.push(`(${[from && `i.at >= ${sql.add(from)}`, to && `i.at < ${sql.add(to)}`].filter(Boolean).join(" AND ")} OR i.id = ANY(${sql.add(dated)}))`);
   }
   const where = clauses.join(" AND ");
@@ -381,6 +381,8 @@ export async function search(pool: Pool, input: SearchInput, now = new Date()): 
   }
 
   const date = dateMention(input.query, now);
+  // a bill due or an appointment in the days the query names is dated in them, as from/to read it
+  const dated = new Set(date ? await recordDated(pool, date.ranges) : []);
   const queryTerms = queryWords(input.query);
   const words = date ? queryWords(date.spans.reduce((rest, span) => rest.replace(span, " "), input.query)) : queryTerms;
   const named = person ? [] : await peopleNamed(pool, input.query);
@@ -408,7 +410,7 @@ export async function search(pool: Pool, input: SearchInput, now = new Date()): 
   const pending: [string, Promise<Ranked[]>][] = [["words", wordChannel(pool, words, where, sql)], ["meaning", meaning()]];
   // each filter the query resolves is a channel of its own; two or more also make one channel of the items that meet them all
   const filters: [string, (local: Sql) => string][] = [];
-  if (date) filters.push(["date", local => inDates(date, local)]);
+  if (date) filters.push(["date", local => inDates(date, local, [...dated])]);
   if (named.length > 0) filters.push(["person", local => ` AND ${personSql("i", named, ids => local.add(ids))}`]);
   if (sources.length > 0) filters.push(["source", local => ` AND i.source = ANY(${local.add(sources)})`]);
   for (const [name, condition] of filters) pending.push([name, scoped(condition)]);
@@ -488,7 +490,7 @@ export async function search(pool: Pool, input: SearchInput, now = new Date()): 
     const contains = (word: string) => containsTerm(text, word) || [...(person ?? []), ...named].some(each => queryWords([each.name, ...each.aliases, each.relationship ?? ""].join(" ")).includes(word) && fold(row.who).includes(fold(each.name)));
     const covered = anchors.every(contains);
     const exact = tokens.includes(row.item_id) || (contentWords.length > 0 && contentWords.every(contains));
-    strengths.set(row.id, strengthOf(relevance.get(row.id), matchesDate(date, row.at, text), exact, covered));
+    strengths.set(row.id, strengthOf(relevance.get(row.id), matchesDate(date, row.at, text) || dated.has(row.item_id), exact, covered));
   }
   const strong = (row: HitRow) => strengths.get(row.id)!;
   candidates.sort((a, b) => Number(strong(b) === "strong") - Number(strong(a) === "strong"));

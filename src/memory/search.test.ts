@@ -224,6 +224,10 @@ describe.runIf(!!process.env.TEST_DATABASE_URL)("literal search and folded histo
       expect(outside.outside_filters?.map(({ id, excluded_by }) => ({ id, excluded_by }))).toEqual([
         { id: "kiln-notice", excluded_by: ["from"] }, { id: "bill-later", excluded_by: ["from", "to"] }, { id: "bill-paid", excluded_by: ["from"] },
       ]);
+      // a query naming the day ranks and judges the booking by its appointment, not by when it was mailed
+      const named = await search(pool, { query: "kiln power visit January 11", judge: false }, new Date("2026-01-08T12:00:00Z"));
+      expect(named.results[0]).toMatchObject({ id: "booking-mail", strength: "strong" });
+      expect(named.results[0]!.why).toContain("date");
     } finally {
       restoreFetch();
       await pool.query("DELETE FROM memory.items WHERE id IN ('bill-due','bill-paid','bill-later','kiln-notice','booking-mail','r-visit')");
