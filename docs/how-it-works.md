@@ -107,7 +107,7 @@ Every X bookmark and saved page is read once per version by the reading model, w
 - `craft`, for a reference: what is good about it in terms of type, layout, motion, density or colour.
 - `status`: new, tried, adopted or dropped.
 
-Each reference card whose link is a web page gets captures under `$BRAIN_HOME/captures`: a full-page screenshot, an MHTML archive and, when the page moves on load, a ten-second WebM recording. Google Chrome runs headless in a throwaway profile for each page. A page that is not a web page, or fails, is marked and not tried again. Without Chrome the run stops, logs it, and leaves the cards to try later.
+Each reference card whose link is a web page gets captures under `$BRAIN_HOME/captures`: a full-page screenshot and, when the page moves on load, a ten-second WebM recording. Google Chrome runs headless in a throwaway profile for each page. A page that is not a web page, or fails, is marked and not tried again. Without Chrome the run stops, logs it, and leaves the cards to try later.
 
 `library` finds cards for a plain description ("drag and drop for React", "dense dashboard tables"), each strong or weak as search judged it. With no strong card it also returns up to five strong raw matches among bookmarks and saves that have no card, as `uncarded`. `library_mark` records what came of trying one, in a line. The Sunday message's library part counts the cards the week added and lists up to five of this week's untried cards, newest first.
 
@@ -127,7 +127,7 @@ Once a week, at the first tick from 09:00 on Sunday, ingest sends a message thro
 | `memory_events` | every minute | Events to items and chunks, with embeddings |
 | `memory_records` | every minute | Records out of new mail and texts; calendar events as appointments |
 | `library_triage` | every minute | A card or a skip for each new bookmark and save; summary, tags and chunk context for saves |
-| `library_capture` | every 5 minutes | Screenshot, archive and recording for reference cards |
+| `library_capture` | every 5 minutes | Screenshot and recording for reference cards |
 | `weekly` | Sunday from 09:00 | The Sunday message |
 | `memory_skills` | every minute | Skills and styles into search |
 | `memory_pages` | every minute | Agents' own pages into search; deleted pages out |

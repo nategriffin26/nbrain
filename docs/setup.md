@@ -10,7 +10,7 @@ The [quickstart](../README.md#quickstart) gets a brain running in two shells. Th
 |---|---|
 | `env` | Every setting, from [`env.example`](../env.example); `bin/nbrain` and every `bin/run-*.sh` load it |
 | `context/` | The context repo, in git: the work profile files and `now.md` library triage reads, skills and styles |
-| `captures/` | Snapshots of saved pages and PDFs; screenshots, archives and recordings of library references |
+| `captures/` | Snapshots of saved pages and PDFs; screenshots and recordings of library references |
 | `memory-mcp/` | `tokens.json` (hashes only) and the `DISABLED` kill switch |
 | `logs/` | Each job's log, `memory-mcp.log` and `memory-mcp-writes.log` |
 | `eval/` | Your eval questions and results |
