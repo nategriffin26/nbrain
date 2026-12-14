@@ -32,7 +32,7 @@ An item can be marked as one agent's part of the record (`memory.items.agent`): 
 
 ### Capture
 
-Any agent with write scope can call `save`; from a shell, `nbrain save <url> --why "…"`, or `nbrain save -` for text on stdin. Each kind of input has its own reader:
+Any agent with write scope can call `save`; from a shell, `nbrain save <url> --why "…"`, or `nbrain save -` for text on stdin. A save from a shell is signed by the coding agent whose shell runs it (`omp`, `claude-code`, or `agent` for another that sets `AGENT`), and by you only at your own terminal. Each kind of input has its own reader:
 
 - X posts are hydrated like bookmarks.
 - YouTube goes through `yt-dlp`: title, channel, description and the caption transcript.

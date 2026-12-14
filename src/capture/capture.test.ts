@@ -3,6 +3,7 @@ import { itemOfEvent } from "../memory/events.js";
 import { parseEnrichment } from "./enrich.js";
 import { savedId } from "./id.js";
 import { canonicalUrl } from "./read.js";
+import { shellSigner } from "./save.js";
 
 it("canonicalizes a URL so one page is one capture", () => {
   expect(canonicalUrl("HTTPS://Example.COM/Post?utm_source=x&id=7&fbclid=abc&gclid=1&ref=tw&mc_cid=2#section")).toBe("https://example.com/Post?id=7");
@@ -16,6 +17,13 @@ it("turns a capture event into a saved item signed by who saved it, with the rea
   expect(item).toMatchObject({ id: savedId("https://example.com/a"), source: "saved", kind: "doc", sender: "omp", url: "https://example.com/a", meta: { form: "pdf", why: "for the Q4 pricing plan" } });
   expect([...item.contexts!.values()]).toEqual(["Saved because: for the Q4 pricing plan"]);
   expect(itemOfEvent({ ...event, data: { by: "omp", form: "note" } })).toMatchObject({ kind: "note", contexts: undefined });
+});
+
+it("signs a save from the shell by the agent whose shell runs it, and by the owner only at their own terminal", () => {
+  expect(shellSigner({ AGENT: "1", OMPCODE: "1", CLAUDECODE: "1" })).toBe("omp");
+  expect(shellSigner({ CLAUDECODE: "1" })).toBe("claude-code");
+  expect(shellSigner({ AGENT: "1" })).toBe("agent");
+  expect(shellSigner({ TERM: "xterm-256color" })).toBe("Alex");
 });
 
 const parts = new Set([0, 1, 2]);

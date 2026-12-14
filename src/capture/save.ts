@@ -20,7 +20,7 @@ const SNAPSHOT_MAX = 25 * 1024 * 1024;
 /** `project`: the project it is for (the card's first project). `as`: "research" from the CLI only. `file`: a local file's
  *  name and the bytes its caller was allowed to read. */
 export interface SaveInput { url?: string; text?: string; title?: string; why?: string; file?: { name: string; bytes: Buffer }; project?: string; as?: "research" }
-/** Who saves and through which pools: the MCP call's, or the CLI's (one pool, signed as the owner). */
+/** Who saves and through which pools: the MCP call's, or the CLI's (one pool, signed by whoever runs the shell). */
 export interface Saver { reader: Pool; writer: Pool; signer: string; via: string }
 
 const words = (text: string) => text.split(/\s+/).filter(Boolean).length;
@@ -70,7 +70,10 @@ export const captureTools: Record<string, Tool> = {
   },
 };
 
-/** `capture save <url | -> [--why …] [--title …] [--project …] [--as research]`: from the shell, signed as the owner; `-` reads the text from stdin. */
+/** Who runs the CLI: the coding agent whose shell it is (omp, Claude Code and others mark their shells), else the owner. */
+export const shellSigner = (env: NodeJS.ProcessEnv): string => (env.OMPCODE ? "omp" : env.CLAUDECODE ? "claude-code" : env.AGENT ? "agent" : OWNER.name);
+
+/** `capture save <url | -> [--why …] [--title …] [--project …] [--as research]`: from the shell, signed by shellSigner; `-` reads the text from stdin. */
 export async function captureCommand(args: string[]): Promise<void> {
   const [verb, target, ...rest] = args;
   const flag = (name: string) => { const at = rest.indexOf(`--${name}`); return at < 0 ? undefined : rest[at + 1]; };
@@ -81,7 +84,7 @@ export async function captureCommand(args: string[]): Promise<void> {
   const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL, max: 2 });
   try {
     const text = target === "-" ? await new Response(process.stdin as unknown as ReadableStream).text() : undefined;
-    const answer = await save({ reader: pool, writer: pool, signer: OWNER.name, via: "cli" }, { ...(text === undefined ? { url: target } : { text }), ...(flag("title") ? { title: flag("title") } : {}), ...(flag("why") ? { why: flag("why") } : {}), ...(flag("project") ? { project: flag("project") } : {}), ...(flag("as") ? { as: "research" as const } : {}) });
+    const answer = await save({ reader: pool, writer: pool, signer: shellSigner(process.env), via: "cli" }, { ...(text === undefined ? { url: target } : { text }), ...(flag("title") ? { title: flag("title") } : {}), ...(flag("why") ? { why: flag("why") } : {}), ...(flag("project") ? { project: flag("project") } : {}), ...(flag("as") ? { as: "research" as const } : {}) });
     console.log(JSON.stringify(answer, null, 2));
   } finally { await pool.end(); }
 }
