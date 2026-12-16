@@ -15,25 +15,50 @@ const OS = `${O}'s`;
 
 export const CARD_KINDS = ["tool", "technique", "reference", "idea", "read", "person"] as const;
 export const ITEM_SOURCES = [...WORK_SOURCES, "gmail", "imessage", "calendar", "notes", "monarch", "record", "chat", "note", "home", "dream"];
+/** A source name as models read it: a bare `x` hides that it holds X bookmarks, so they asked for "bookmark". */
+const named = (source: string) => source === "x" ? "x (X posts and bookmarks)" : source;
+const ALL_SOURCE_NAMES = `Source names: ${ITEM_SOURCES.map(named).join(", ")}, pages-<agent>. Use notes for Apple Notes, monarch for bank and card transactions, saved for imported notes and note for agent notes.`;
+const WORK_SOURCE_NAMES = `Source names: ${WORK_SOURCES.map(named).join(", ")}, pages-<agent>.`;
 /** Models pass one source as a bare string as often as a list; both mean the same filter. */
-const SOURCES = z.preprocess(value => typeof value === "string" ? [value] : value, z.array(z.string()))
-  .describe(`Source names: ${ITEM_SOURCES.join(", ")}, pages-<agent>. Use notes for Apple Notes, monarch for bank and card transactions, saved for imported notes and note for agent notes.`);
+const sourceFilter = (names: string) => z.preprocess(value => typeof value === "string" ? [value] : value, z.array(z.string())).describe(names).optional();
 const PERSON = z.string().optional().describe(`A contact name or ID. Use ${O} for messages ${OWNER.they} sent.`);
+
+const SEARCH_HOW = " Pass a result's chunk to fetch to open its quote before citing it. Weak results share words or meaning but may not answer. nothing_strong means no strong answer was found. Open coding hits even when weak: a short turn cannot establish whether the full session answers. Use session_search for transcripts, sessions for a complete time window. folded lists related items oldest first. exact: true matches literally, case-insensitive, newest first, in text, title, sender and recipients. Filters: person, source, from/to (YYYY-MM-DD or ISO; a bill's due date or an appointment's time counts as its date). With filters, outside_filters lists up to five hits they left out and which filter excluded each; check it before concluding nothing matched.";
+const searchInput = (sourceNames: string) => z.object({
+  query: z.string(),
+  person: PERSON,
+  source: sourceFilter(sourceNames),
+  from: z.string().optional(),
+  to: z.string().optional(),
+  limit: z.number().optional().describe("Results, default 10, at most 30"),
+  private: z.boolean().optional().describe(`Include what ${O} marked private; only when ${OWNER.they} asks about it`),
+  exact: z.boolean().optional().describe("Match the query word for word (case-insensitive), newest first, instead of by meaning"),
+});
+const CHANGES_HOW = ` Use it to catch up ("since this morning", "anything new from Sam since Monday"). Filters: source, person.`;
+const changesInput = (sourceNames: string) => z.object({
+  since: z.string().describe('ISO time, YYYY-MM-DD, or "yesterday", "this morning", "3 days ago"'),
+  source: sourceFilter(sourceNames),
+  person: PERSON,
+  limit: z.number().optional().describe("Threads, default 30, at most 100"),
+});
+
+/** search and changes as a token limited to WORK_SOURCES and its own agent's part (types.ts reachOf) sees them: naming
+ *  texts or mail sent it after sources it is refused. */
+export const WORK_REACH_TOOLS = {
+  search: {
+    description: `Search ${OS} work record: X posts and bookmarks (x), saved pages (saved), research notes (research), skills (skill), wiki pages (wiki) and coding turns (omp), plus your own agent's pages and chats.${SEARCH_HOW}`,
+    input: searchInput(WORK_SOURCE_NAMES),
+  },
+  changes: {
+    description: `What came in since a time, newest first, grouped by thread: bookmarks, saves, research and coding sessions, with a count per source.${CHANGES_HOW}`,
+    input: changesInput(WORK_SOURCE_NAMES),
+  },
+} as const;
 
 export const MCP_TOOLS = {
   search: {
-    description:
-      `Search ${OS} record: texts, mail, records, calendar, Apple Notes, bank and card transactions, bookmarks, saves, research, chats, coding turns, notes and skills. Pass a result's chunk to fetch to open its quote before citing it. Weak results share words or meaning but may not answer. nothing_strong means no strong answer was found. Open coding hits even when weak: a short turn cannot establish whether the full session answers. Use session_search for transcripts, sessions for a complete time window. folded lists related items oldest first. exact: true matches literally, case-insensitive, newest first, in text, title, sender and recipients. Filters: person, source, from/to (YYYY-MM-DD or ISO; a bill's due date or an appointment's time counts as its date). With filters, outside_filters lists up to five hits they left out and which filter excluded each; check it before concluding nothing matched.`,
-    input: z.object({
-      query: z.string(),
-      person: PERSON,
-      source: SOURCES.optional(),
-      from: z.string().optional(),
-      to: z.string().optional(),
-      limit: z.number().optional().describe("Results, default 10, at most 30"),
-      private: z.boolean().optional().describe(`Include what ${O} marked private; only when ${OWNER.they} asks about it`),
-      exact: z.boolean().optional().describe("Match the query word for word (case-insensitive), newest first, instead of by meaning"),
-    }),
+    description: `Search ${OS} record: texts, mail, records, calendar, Apple Notes, bank and card transactions, bookmarks, saves, research, chats, coding turns, notes and skills.${SEARCH_HOW}`,
+    input: searchInput(ALL_SOURCE_NAMES),
   },
   sessions: {
     description: "List every session in a time window, unranked and oldest first, without a result cap. Window membership means an owner prompt in [from,to); a date-only to includes that whole local day. Includes omp, Claude Code, Codex, opencode and Dross threads. Use this for 'what did I do that week', not ranked search. Private sessions are excluded.",
@@ -65,14 +90,8 @@ export const MCP_TOOLS = {
     input: z.object({ citations: z.array(z.object({ id: z.string(), revision: z.string().optional() })) }),
   },
   changes: {
-    description:
-      `What came in since a time, newest first, grouped by thread: texts, mail, calendar changes, records, bookmarks, saves, chats with the bots and coding sessions, with a count per source. Use it to catch up ("since this morning", "anything new from Sam since Monday"). Filters: source, person.`,
-    input: z.object({
-      since: z.string().describe('ISO time, YYYY-MM-DD, or "yesterday", "this morning", "3 days ago"'),
-      source: SOURCES.optional(),
-      person: PERSON,
-      limit: z.number().optional().describe("Threads, default 30, at most 100"),
-    }),
+    description: `What came in since a time, newest first, grouped by thread: texts, mail, calendar changes, records, bookmarks, saves, chats with the bots and coding sessions, with a count per source.${CHANGES_HOW}`,
+    input: changesInput(ALL_SOURCE_NAMES),
   },
   sql: {
     description:

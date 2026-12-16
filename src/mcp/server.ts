@@ -32,8 +32,8 @@ import { CallerError } from "../errors.js";
 import { captureTools } from "../capture/save.js";
 import { readCard } from "../library/cards.js";
 import { LIBRARY_TOOLS } from "../library/mcp.js";
-import { ITEM_SOURCES, MCP_TOOLS } from "./contract.js";
-import { type Agent, type Call, has, inReach, isContent, type Reach, reachOf, ScopeError, type Tool, WORK_SOURCES } from "./types.js";
+import { ITEM_SOURCES, MCP_TOOLS, WORK_REACH_TOOLS } from "./contract.js";
+import { type Agent, type Call, has, inReach, isContent, type Reach, reachOf, ScopeError, type Tool } from "./types.js";
 import { createAuth, requestCaller } from "./auth.js";
 import { WRITE_TOOLS } from "./writes.js";
 import { changes } from "../memory/changes.js";
@@ -122,7 +122,7 @@ async function fetchScoped(agent: Agent, id: string, page?: number, privateItems
 
 const TOOLS: Record<string, Tool> = {
   search: {
-    ...MCP_TOOLS.search, description: `${MCP_TOOLS.search.description} Work-scope tokens search only ${WORK_SOURCES.join(", ")} and their own agent's part (its pages, chats and work items).`,
+    ...MCP_TOOLS.search,
     scopes: ["work", "life"], run: (call, args) => searchScoped(call.agent, args),
   },
   sessions: { ...MCP_TOOLS.sessions, scopes: ["work", "life"], run: (call, args) => listSessions(reader, args as SessionWindow, { life: has(call.agent, "life") }) },
@@ -169,11 +169,13 @@ app.all("/mcp", async c => {
   if (c.req.method !== "POST") return c.json({ jsonrpc: "2.0", error: { code: -32000, message: "Method not allowed" }, id: null }, 405, { Allow: "POST" });
   const call: Call = { agent, reader, ...(writer ? { writer } : {}), local: caller.local };
   const server = new McpServer({ name: BRAND, version: "3.0.0" }, { instructions: instructions(agent) + await skillsInstructions(agent) });
+  const limited = reachOf(agent) !== undefined;
   for (const [name, tool] of Object.entries(TOOLS)) {
     if (tool.write && !writer) continue;
     if (!tool.scopes.some(scope => has(agent, scope))) continue;
+    const listed = limited && (name === "search" || name === "changes") ? WORK_REACH_TOOLS[name] : tool;
     server.registerTool(name, {
-      description: tool.description, inputSchema: tool.input,
+      description: listed.description, inputSchema: listed.input,
       annotations: tool.write ? { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false } : { readOnlyHint: true, openWorldHint: false },
     }, async (args: Record<string, unknown>): Promise<CallToolResult> => {
       const started = Date.now();

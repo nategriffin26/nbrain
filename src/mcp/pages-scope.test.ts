@@ -199,6 +199,20 @@ describe.runIf(!!process.env.TEST_DATABASE_URL)("a work agent sees its own pages
     expect(privateTarget(scout, "pages-scout:MEMORY.md", { source: "pages-scout", thread: null, agent: "scout" }, false)).toBe("pages-scout:MEMORY.md");
   });
 
+  it("bug: a work agent's search and changes named texts, mail and money it is refused, so it asked for them; they name only its sources, and a life agent's skip the work-scope note", async () => {
+    const listed = async (agent: keyof typeof tokens) => Object.fromEntries((await (await as(agent)).listTools()).tools
+      .filter(tool => tool.name === "search" || tool.name === "changes")
+      .map(tool => [tool.name, `${tool.description} ${JSON.stringify(tool.inputSchema.properties?.source)}`]));
+    const work = await listed("scout"), life = await listed("helper");
+    for (const name of ["search", "changes"]) {
+      expect(work[name]).toContain("x (X posts and bookmarks)");
+      for (const refused of ["gmail", "imessage", "monarch", "texts", "Apple Notes"]) expect(work[name]).not.toContain(refused);
+      expect(life[name]).toContain("gmail");
+      expect(life[name]).toContain("x (X posts and bookmarks)");
+      expect(life[name]).not.toContain("Work-scope");
+    }
+  });
+
   it("bug: a local work agent could copy the personal agent's page into its own reach through save's file or skill_save's from; every way to name that page is refused, its own pages and its folder's files are not", async () => {
     const client = await as("scout");
     for (const file of [join(home, "helper", "MEMORY.md"), join(home, "scout", "..", "helper", "pages", "topics", "money-and-home.md"), join(home, "link.md"), join(home, "helper", "journal")]) {
