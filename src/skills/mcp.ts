@@ -124,7 +124,7 @@ export async function skillsInstructions(agent: Agent): Promise<string> {
   if (!reads(agent)) return "";
   const { skills } = await catalog();
   if (!skills.length) return "";
-  let text = "\n\nSkills and styles: before work one covers, load it with skill_get (or resources/read of its skill:// URI) and follow it; 1-3 per task.";
+  let text = "\n\nSkills and styles: before work one covers, load it with skill_get (or resources/read of its skill:// URI) and follow it.";
   const rest: string[] = [];
   for (const entry of skills) {
     const line = `\n- ${label(entry)}: ${firstSentence(entry.description)}`;

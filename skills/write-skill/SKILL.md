@@ -14,7 +14,7 @@ The rules for writing any skill (when one is worth writing, the description, the
 
 1. **Check what exists.** `skill_get` with no name lists the brain's skills and styles. If one covers this work, read it (`skill_get {"name":"<path>"}`) and go to Updating.
 2. **Gather the trace** before writing a line: the owner's requests and corrections, verbatim with dates; what worked (steps, commands, values, files of the accepted result); what failed and its verified cause; the finished artifact's paths.
-3. **Write SKILL.md** from nstack-skills' template. The brain lists only the description's first sentence, cut at 200 characters, so that sentence names the job on its own.
+3. **Write SKILL.md** following nstack-skills (The name and description; The body). The brain lists only the description's first sentence, cut at 200 characters, so that sentence names the job on its own.
 4. **Add exemplars** when the output is an artifact (a page, a document, a review): one to three in `examples/`, in the shape of `examples/explainer.md`. Images of the result go in `assets/`.
 5. **Save** with `skill_save`: `kind: "skill"`, `source` set to the project path, session or URL it came from, supporting files in `files` (text as `content`, images as `base64`, or `from` a local path when you run on the owner's machine). Every save is a signed commit in the context repo, so earlier versions stay in its git history.
 6. **Read it back as a stranger.** `skill_get` it and ask: with only this and the request, would a fresh agent produce what the owner accepted, without the corrections they had to make this time? Fix what fails.
