@@ -83,24 +83,29 @@ export async function searchSessions(pool: Pool, input: SessionSearchInput, acce
   const sql = new Parameters();
   const q = sql.add(input.exact ? input.query : terms.join(" "));
   const where = [...sessionFilters(sql, input, access, "r"), sessionVisible("s")];
-  const partWhere = [visiblePart];
-  if (input.prompts_only) partWhere.push("p.id IN (SELECT id FROM memory.session_parts WHERE kind='prompt')");
-  if (!access.life) { partWhere.push("p.scope='work'"); where.push("s.scope='work'"); }
-  if (input.from) partWhere.push(`p.at>=${sql.add(dateBound(input.from, false))}`);
-  if (input.to) partWhere.push(`p.at<${sql.add(dateBound(input.to, true))}`);
+  if (!access.life) where.push("s.scope='work'");
+  const from = input.from ? dateBound(input.from, false) : undefined;
+  const to = input.to ? dateBound(input.to, true) : undefined;
   if (input.startedBefore) where.push(`r.started<${sql.add(input.startedBefore)}`);
   if (input.exclude) where.push(`r.id<>${sql.add(input.exclude.replace(/^session:/, ""))}`);
-  const partFilter = `AND ${partWhere.join(" AND ")}`;
-  const ranked = input.exact
-    // A reader's row security keeps ILIKE off the trigram index; session_parts_containing matches through it.
-    ? `SELECT t.id,t.session_id,t.entry,t.at,t.kind,t.text,0::real AS score FROM (
-         SELECT p.id FROM memory.session_parts_containing(${q}) p
-         WHERE p.session_id IN (SELECT id FROM eligible) ${partFilter}
-         ORDER BY p.at DESC NULLS LAST,p.id LIMIT 2000
-       ) p JOIN memory.session_parts t ON t.id=p.id`
-    : `SELECT p.id,p.session_id,p.entry,p.at,p.kind,p.text,pdb.score(p.id) AS score FROM memory.session_parts p
-       WHERE p.text ||| ${q}::text ${partFilter} AND p.session_id = ANY(ARRAY(SELECT id FROM eligible))
+  let ranked: string;
+  if (input.exact) {
+    // A reader's row security keeps ILIKE off the trigram index; session_parts_containing matches through it, with every
+    // part filter and the eligible sessions applied inside the match.
+    const cut = { prompts: input.prompts_only, scope: access.life ? undefined : "work", from, to, top: 2000 };
+    ranked = `SELECT t.id,t.session_id,t.entry,t.at,t.kind,t.text,0::real AS score
+       FROM memory.session_parts_containing(${q},${sql.add(JSON.stringify(cut))},ARRAY(SELECT id FROM eligible)) p
+       JOIN memory.session_parts t ON t.id=p.id`;
+  } else {
+    const partWhere = [`p.text ||| ${q}::text`, visiblePart];
+    if (input.prompts_only) partWhere.push("p.id IN (SELECT id FROM memory.session_parts WHERE kind='prompt')");
+    if (!access.life) partWhere.push("p.scope='work'");
+    if (from) partWhere.push(`p.at>=${sql.add(from)}`);
+    if (to) partWhere.push(`p.at<${sql.add(to)}`);
+    ranked = `SELECT p.id,p.session_id,p.entry,p.at,p.kind,p.text,pdb.score(p.id) AS score FROM memory.session_parts p
+       WHERE ${partWhere.join(" AND ")} AND p.session_id = ANY(ARRAY(SELECT id FROM eligible))
        ORDER BY score DESC,p.id LIMIT 2000`;
+  }
   const { rows } = await pool.query<{ root_id: string; session_id: string; entry: string; at: Date | null; kind: string; text: string; score: number; harness: string; project: string | null; title: string | null }>(
     `WITH ${hiddenTurns}, eligible AS MATERIALIZED (
        SELECT s.id,s.root_id,r.harness,r.project,r.title FROM memory.sessions s JOIN memory.sessions r ON r.id=s.root_id WHERE ${where.join(" AND ")}

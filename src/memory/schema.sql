@@ -611,16 +611,31 @@ create policy session_part_visibility on memory.session_parts for select using (
 -- ILIKE off that index (ILIKE is not leakproof), so a reader's exact search would scan every part. The needle is escaped
 -- here: the match also runs on hidden rows, and a caller's pattern could turn an ILIKE error into a test of their text.
 -- EXECUTE plans each call for its pattern, so a needle without trigrams takes a table scan instead of the whole index.
-create or replace function memory.session_parts_containing(needle text)
-returns table (id bigint, session_id text, at timestamptz, scope text)
+-- `cut` holds session search's part filters, applied in the match so a common needle is not matched across every part
+-- ("limit" is in ~100k parts and in 26 prompts): `prompts` (the owner's requests only), `scope`, a window `from`/`to`,
+-- and `top`, only the newest that many. `sessions`, when given, are the only sessions matched. EXECUTE binds it as a
+-- constant, so the test is a hash lookup whatever the plan; as the caller's `session_id IN (its session list)`, the
+-- planner estimated one match and checked 54k against 9k sessions in a nested loop (15 s).
+drop function if exists memory.session_parts_containing(text);
+create or replace function memory.session_parts_containing(needle text, cut jsonb default '{}', sessions text[] default null)
+returns table (id bigint, session_id text, at timestamptz)
 language plpgsql stable security definer set search_path = pg_catalog, pg_temp as $$
+declare
+	filters text := '';
 begin
-	return query execute 'select p.id, p.session_id, p.at, p.scope from memory.session_parts p
+	if sessions is not null then filters := filters || ' and p.session_id = any($2)'; end if;
+	if (cut->>'prompts')::boolean then filters := filters || ' and p.kind = ''prompt'''; end if;
+	if cut ? 'scope' then filters := filters || ' and p.scope = $3'; end if;
+	if cut ? 'from' then filters := filters || ' and p.at >= $4'; end if;
+	if cut ? 'to' then filters := filters || ' and p.at < $5'; end if;
+	if cut ? 'top' then filters := filters || ' order by p.at desc nulls last, p.id limit $6'; end if;
+	return query execute 'select p.id, p.session_id, p.at from memory.session_parts p
 		where p.text ilike $1 and p.session_id <> all (array(select memory.hidden_session_ids()))
-		and p.id not in (select h.id from memory.hidden_session_parts() h)'
-	using '%' || replace(replace(replace(needle, '\', '\\'), '%', '\%'), '_', '\_') || '%';
+		and p.id not in (select h.id from memory.hidden_session_parts() h)' || filters
+	using '%' || replace(replace(replace(needle, '\', '\\'), '%', '\%'), '_', '\_') || '%', sessions, cut->>'scope',
+		(cut->>'from')::timestamptz, (cut->>'to')::timestamptz, (cut->>'top')::int;
 end $$;
-revoke execute on function memory.session_parts_containing(text) from public;
+revoke execute on function memory.session_parts_containing(text, jsonb, text[]) from public;
 
 -- memory-mcp's writer role, when it exists (`nbrain init` creates it with its password; memory_reader, the read-only role
 -- memory_ro logs in through, is created and granted by records.ts prepareReader): memory_writer may INSERT a capture

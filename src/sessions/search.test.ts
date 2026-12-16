@@ -297,9 +297,8 @@ describe.runIf(!!process.env.TEST_DATABASE_URL)("session projection and retrieva
 
 describe.runIf(!!process.env.TEST_DATABASE_URL)("months-wide session windows", () => {
   const sessions = 5000;
-  let pool: pg.Pool, reader: pg.Pool;
+  let pool: pg.Pool, reader: pg.Pool, url: string;
   beforeAll(async () => {
-    let url: string;
     ({ pool, url } = await freshDatabase("session_wide"));
     // The live reader's statement timeout: per-session probes into session_parts once ran wide windows past it.
     reader = new pg.Pool({ connectionString: url, options: "-c role=memory_reader -c statement_timeout=15s" });
@@ -321,5 +320,20 @@ describe.runIf(!!process.env.TEST_DATABASE_URL)("months-wide session windows", (
     expect(found.count).toBe(sessions);
     expect(found.sessions[0]).toMatchObject({ id: "session:wide-1", first_prompt_line: "wide 1 part 0",
       first_prompt: new Date("2026-08-01T12:20:00Z"), last_prompt: new Date("2026-08-01T12:32:00Z") });
+  }, 60_000);
+  // Every part holds "part", as a common word is in ~100k live parts. The match ran over every part before the prompt and
+  // window filters, and the planner, estimating one match, checked each against the eligible session list in a nested
+  // loop: 15 s live for exact "limit" with prompts_only and a window. On these 65k parts that took 5 s, the fix 0.1 s,
+  // so this reader's timeout is 1 s.
+  it.each([
+    [{ prompts_only: true }, ["wide-5000#e12", "wide-5000#e6", "wide-5000#e0", "wide-4999#e12"]],
+    [{}, ["wide-5000#e12", "wide-4999#e12", "wide-4998#e12", "wide-4997#e12"]],
+    [{ prompts_only: true, to: "2026-09-01T00:00:00Z" }, ["wide-2195#e12", "wide-2195#e6", "wide-2195#e0", "wide-2194#e12"]],
+  ])("bug: exact search for a word in every part ran past the timeout (%o)", async (filters, newest) => {
+    const quick = new pg.Pool({ connectionString: url, options: "-c role=memory_reader -c statement_timeout=1s" });
+    try {
+      const found = await searchSessions(quick, { query: "part", exact: true, from: "2026-08-01", to: "2026-12-11", limit: 4, ...filters }, { life: false });
+      expect(found.results.map(hit => hit.receipt)).toEqual(newest.map(receipt => `session:${receipt}`));
+    } finally { await quick.end(); }
   }, 60_000);
 });
