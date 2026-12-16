@@ -341,6 +341,9 @@ create table if not exists memory.session_parts (
 );
 create index if not exists session_parts_by_prompt on memory.session_parts (at, session_id) where kind = 'prompt';
 create index if not exists session_parts_prompts on memory.session_parts (session_id, ordinal) where kind = 'prompt';
+-- Exact session search reads a common needle's newest parts in this order and stops at its cap (session_parts_containing
+-- `top`): "the" is in 693k of 1.9M parts, and matching them all before sorting took 11-12 s.
+create index if not exists session_parts_by_at on memory.session_parts (at desc nulls last, id);
 -- Upgrade the first transcript index so filters run inside the BM25 scan.
 do $$ begin
 	if to_regclass('memory.session_parts_words') is not null
