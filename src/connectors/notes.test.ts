@@ -98,12 +98,12 @@ integration("a note the list misses while Notes still holds it stays in the reco
   } finally { await pool.end(); }
 });
 
-integration("bug: credential variants were searchable; values go whole, a value below its label keeps the note to its title, and nothing is marked private", async () => {
+integration("bug: credential variants were searchable, and one value below its label blanked its whole note; values go whole, the note around them stays", async () => {
   const { pool } = await freshDatabase("notes_secret");
   try {
     notesApp([note(1, "Router\nWi-Fi password: correct horse battery staple"), note(2, "Groceries\nmilk, eggs"), note(3, "Garage\nside door PIN:\n4821"),
       note(4, 'Deploy\nrun it with --secret "kT9 zQ2v Lm4n" today'), note(5, `Bot\n${botToken("-")}\nkeep it safe`),
-      note(6, "Door code\n\n80642")]);
+      note(6, "Door code\n\n80642"), note(7, "Donor report\nMain goal: showing impact\n\nLogin Page:\nProfile\nProjects")]);
     await pollNotes(pool);
     await indexEvents(pool);
     for (const value of ["battery staple", "staple", "4821", "kT9 zQ2v", "Lm4n", "AAH3kz9", "80642"]) {
@@ -113,7 +113,9 @@ integration("bug: credential variants were searchable; values go whole, a value 
     const found = async (query: string) => (await search(pool, { query, exact: true })).results.map(hit => hit.id);
     expect(await found("Wi-Fi password")).toEqual(["notes:x-coredata://store/ICNote/p1"]);
     expect(await found("Garage")).toEqual(["notes:x-coredata://store/ICNote/p3"]);
-    expect(await found("side door")).toEqual([]);
+    expect(await found("side door")).toEqual(["notes:x-coredata://store/ICNote/p3"]);
+    expect(await found("showing impact")).toEqual(["notes:x-coredata://store/ICNote/p7"]);
+    expect(await found("Projects")).toEqual(["notes:x-coredata://store/ICNote/p7"]);
     expect(await found("keep it safe")).toEqual(["notes:x-coredata://store/ICNote/p5"]);
     expect(await found("milk")).toEqual(["notes:x-coredata://store/ICNote/p2"]);
     expect((await pool.query("SELECT count(*)::int AS n FROM memory.private")).rows[0].n).toBe(0);
@@ -148,32 +150,40 @@ integration("a long note arrives whole across Executor's 64 KB replies, and one 
   } finally { await pool.end(); }
 });
 
-it("redacts keys, tokens and values on their labels' lines whole, keeps a note with a value below its label to its title, and leaves prose alone", async () => {
-  const stored = async (title: string, text: string) => (await noteEvents([{ id: "x-coredata://store/ICNote/p1", title, folder: "Notes", created: "2024-03-01T15:00:00.000Z",
+it("hides keys, tokens and values beside or below their labels, and leaves the writing around them", async () => {
+  const stored = async (text: string, title = text.split("\n")[0]!) => (await noteEvents([{ id: "x-coredata://store/ICNote/p1", title, folder: "Notes", created: "2024-03-01T15:00:00.000Z",
     modified: "2025-01-01T00:00:00.000Z", locked: false, shared: false, attachments: [], text, more: false }]))[0]!;
-  // shapes seen in real notes, with made-up values
-  for (const [text, value] of [
-    [`Use this token to access the HTTP API:\n${botToken("J")}\nKeep your token secure`, botToken("J").split(":")[1]],
-    ["xurl auth apps add x --client-secret kT9_zQ2v_Lm4nB8xR1cY7wP3sD6fH0jGa", "kT9_zQ2v_Lm4nB8xR1cY7wP3sD6fH0jGa"],
-    [`call it with ${projectKey} for now`, "Ab3dEf6hIj9kLm2nOp5qRs8tUv1wXy4z"],
-    ["Tablet password: maple-7731", "maple-7731"], ["Badge ID: 17\nPasscode: 1357/2468", "1357/2468"], ["Groceries\nold phone password 908172", "908172"],
-    ["chem quiz, password: blue heron", "heron"], ['gym pass = "blue heron 7"', "heron"], ["Garage door PIN code 2580", "2580"],
-  ]) {
-    const event = await stored("Setup", text!);
-    expect([value, event.body!.includes(value!), event.data!.withheld]).toEqual([value, false, false]);
+  const key = ["Zx9Cv8Bn7Mq6", "Lp5Ok4Ij3Uh2"].join("");
+  // shapes seen in real notes, with made-up values: the words that must go, the words that must stay
+  for (const [text, gone, kept = []] of [
+    [`Use this token to access the HTTP API:\n${botToken("J")}\nKeep your token secure`, [botToken("J").split(":")[1]!], ["Keep your token secure"]],
+    ["xurl auth apps add x --client-secret kT9_zQ2v_Lm4nB8xR1cY7wP3sD6fH0jGa", ["kT9_zQ2v_Lm4nB8xR1cY7wP3sD6fH0jGa"]],
+    [`call it with ${projectKey} for now`, ["Ab3dEf6hIj9kLm2nOp5qRs8tUv1wXy4z"], ["for now"]],
+    ["Setup\nTablet password: maple-7731", ["maple-7731"]], ["Badge ID: 17\nPasscode: 1357/2468", ["1357/2468"], ["Badge ID: 17"]],
+    ["Groceries\nold phone password 908172", ["908172"], ["Groceries"]], ["chem quiz, password: blue heron", ["heron"]], ['gym pass = "blue heron 7"', ["heron"]],
+    ["Garage door PIN code 2580", ["2580"]], ["App\nPassword form: CeladonOwl", ["CeladonOwl"]], ["App\nLogin page: https://example.org/enter#SecretWord", ["SecretWord"]],
+    // below the label
+    ["Door code\n\n80642", ["80642"]], ["Locker combo\n\n12-34-56", ["12-34"]], ["Library sign-in\nhttps://example.org/enter#Q7xWv2Lk9pRt3m", ["Q7xWv2Lk9pRt3m"]],
+    ["Our gate code\n\n135790\n\nShed left building: QRS246\n\n8", ["135790", "QRS246", "8"]], ["Wi-Fi password:\ncorrect horse battery staple", ["horse"]],
+    ["Garage\nside door PIN:\n4821\n\nBring the ladder back before Sunday", ["4821"], ["side door PIN:", "Bring the ladder back before Sunday"]],
+    ["Trip\nflight at nine\n\nHotel Wi-Fi password:\ncorrect horse battery staple\n\nthe museum closes at five", ["horse", "staple"], ["flight at nine", "the museum closes at five"]],
+    [`Bot\nstart it with run\n\nSecret:\n77f0aa19c3\n\nKey:\nabc_${key}\n\nThe webhook posts to the desk`, ["77f0aa19c3", key], ["start it with run", "The webhook posts to the desk"]],
+    ["Vault\nBackup codes:\n\u2022 ABCD-EFGH\n\n\u2022 IJKL-MNOP", ["ABCD", "IJKL"], ["Backup codes:"]], ["Lake\nBackup codes:\n1111-2222\n3333-4444\n\n2345 6789", ["1111", "4444", "6789"]],
+    ["Rental\nUsername:\nalex\nPassword:\n\nblue heron", ["alex", "heron"], ["Rental"]], ["Rental\nPIN:\n1234\n\nPassword:\n\nfive quiet words by lamplight", ["1234", "lamplight"]],
+    ["Account\nLogin:\nUsername\tPassword\n\nalex\tblue heron", ["alex", "heron"]], ["Cabin\r\nPIN:\r\n1234\r\n\r\nPassword:\r\nblue heron", ["1234", "heron"], ["Cabin"]],
+    ["Office\nPIN:\n\ufffc\n4821", ["4821"]], ["Office\nPassword:\n\ufffc\nblue heron", ["heron"]], ["App\nLogin Page:\n\u2022 4821", ["4821"]],
+    ["Gate\nPIN:\n4821\n\nthe side gate password is blue heron", ["4821", "heron"]],
+  ] as [string, string[], string[]?][]) {
+    const body = (await stored(text)).body!.split("\n\n").slice(1).join("\n\n");
+    expect([text, gone.filter(value => body.includes(value)), kept.filter(words => !body.includes(words))]).toEqual([text, [], []]);
   }
-  for (const [title, text] of [
-    ["Door code", "Door code\n\n80642"], ["Locker combo", "Locker combo\n\n12-34-56"], ["Sign-in", "Library sign-in\nhttps://example.org/enter#Q7xWv2Lk9pRt3m"],
-    ["Garage", "Garage\nside door PIN:\n4821"], ["Wi-Fi", "Wi-Fi password:\ncorrect horse battery staple"],
-  ]) {
-    const event = await stored(title!, text!);
-    expect([title, event.data!.withheld, event.body!.split("\n\n").at(-1)]).toEqual([title, true, "(It holds a password or code below its label: the text stays in Notes.)"]);
-  }
-  for (const [title, text] of [
-    ["Router", "Remember to change the router password"], ["Stepper", "Each channel has a STEP pin and a DIR pin 13"], ["Sign in", "https://example.com/authorize?code=true&client_id=4f1c"],
-    ["Pi", "the code now uses ssh:host links"], ["Costs", "Season Pass: $120"], ["Pie", "Key lime pie\nlimes 4\nsugar 1 cup"],
-  ]) {
-    const event = await stored(title!, text!);
-    expect([title, event.data!.withheld, event.body!.endsWith(text!)]).toEqual([title, false, true]);
-  }
+  expect((await stored("80642", "Door code")).body).not.toContain("80642");
+  for (const text of [
+    "Remember to change the router password", "Each channel has a STEP pin and a DIR pin 13", "Sign in\nhttps://example.com/authorize?code=true&client_id=4f1c",
+    "the code now uses ssh:host links", "Costs\nSeason Pass: $120", "Key lime pie\nlimes 4\nsugar 1 cup",
+    // a heading that names a page or a review, a map under its pin
+    "Donor report\nMain goal: showing impact\n\nLogin Page:\nProfile\nProjects\nOverview:\nTotal raised\n\nCode review:\nask Sam",
+    "App\nLogin Page:\n2026 roadmap\nProfile", "App\nLogin page: name and photo\nSign-in flow: one tap", "App\nPasscodes:\nAllow Face ID",
+    "Visit\nPin:\n\ufffc\n\n\ufffc\n\nStreet parking only past the gate",
+  ]) expect((await stored(text)).body!.endsWith(`\n\n${text}`), text).toBe(true);
 });

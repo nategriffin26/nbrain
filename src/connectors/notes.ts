@@ -2,12 +2,11 @@
 // no bodies) and reads in full only the notes whose time differs from the stored copy, so the first poll reads them all
 // and an edit replaces the note in place. A stored note the list no longer has is looked up once more and removed when
 // Notes holds it nowhere but Recently Deleted. Credentials never reach the record: a value written on its label's line
-// ("Wi-Fi password: …") is redacted whole, and keys and tokens of a shape the transcript redactor knows are redacted as
-// they are in transcripts, so the note stays findable. A note with a value below its label, whose end no rule can tell,
-// is stored without its text, like a locked note: its title and dates stay findable, the text stays in Notes.
+// ("Wi-Fi password: …") is hidden whole, one below its label with the lines it runs to, and keys and tokens of a shape
+// the transcript redactor knows are redacted as they are in transcripts. The writing around them stays findable.
 import type { Pool } from "pg";
 import { cursorOk, insertEvent, removeEvents, storedIds, type NewEvent } from "../events/store.js";
-import { redactionMarker, redactValue } from "../sessions/redact.js";
+import { redactValue } from "../sessions/redact.js";
 import { localTime } from "../time.js";
 import { guarded } from "./common.js";
 import { executorProgram } from "./executor.js";
@@ -81,32 +80,69 @@ export async function readNote(id: string): Promise<Note | null> {
 
 // A secret word: the label a password, code or key is written under ("Wi-Fi password", "gym pass", "Door code"), not
 // one inside a link or identifier (OAuth's "?code=true"), with up to two words after it ("PIN code").
-const LABEL = String.raw`(?<![=&?/._])\b(?:pass(?:word|code|phrase)?|passwd|pwd|pw|pin|code|combo|combination|log-?in|sign-?in|username|user name|secret|(?:api|secret|private|access) key|client[ _-]secret|token|recovery (?:key|code)s?|backup codes?)\b(?:[ \t]+[\w'’-]+){0,2}?`;
+const WORD = String.raw`(?<![=&?/._])\b(?:pass(?:words?|code|phrase)?|passwd|pwd|pw|pin|code|combo|combination|log-?in|sign-?in|username|user name|secret|(?:api|secret|private|access) key|client[ _-]secret|token|recovery (?:key|code)s?|backup codes?)\b`;
+const LABEL = String.raw`${WORD}(?:[ \t]+[\w'’-]+){0,2}?`;
 /** A value on its label's line, after a separator ("Passcode: 1357 2468", "gym pass = blue heron") or right after the
  *  label when it holds a digit ("old phone password 908172"), to the end of the line: quotes, spaces and every word of
  *  a passphrase. A price ("Season Pass: $120") or a bare word ("change the router password") is none. */
 const INLINE = new RegExp(String.raw`(${LABEL}(?:[ \t]*[:=][ \t]*(?=[^\s$].{3})|[ \t]+(?=[^\s$]*\d)(?=[^\s$]{4})))(.+)$`, "gim");
-/** A value below its label: any line after a label ending in a colon ("Garage PIN:\n4821"), or a token holding a digit
- *  after a label ending its line ("Door code\n\n80642"). How far it runs (a line, a list) cannot be told. */
-const BELOW = new RegExp(String.raw`${LABEL}[ \t]*(?::[ \t]*\n\s*\S|\n\s*(?=[^\s$]*\d)[^\s$]{4})`, "i");
-const WITHHELD = "(It holds a password or code below its label: the text stays in Notes.)";
+const HOLDS_WORD = new RegExp(WORD, "i");
+const ENDS_IN_LABEL = new RegExp(String.raw`${LABEL}[ \t]*:?[ \t]*$`, "i");
+/** A label that names a thing to write about ("Login page:", "Code review:"): what follows is a value only by its look. */
+const NAMES_A_THING = /\b(?:code|log-?in|sign-?in)[ \t]+(?:page|screen|flow|form|button|view|tab|menu|modal|section|route|review|snippet|sample|base)s?[ \t]*[:=]?[ \t]*$/i;
+/** Starts with a word of four characters or more holding a digit, not a price, or with a link that carries something. */
+const LOOKS_SECRET = /^\s*(?:[-*•]\s*)?(?:(?=[^\s$]*\d)[^\s$]{4}|https?:\S*[#?=])/;
+const ONE_CODE = /^\s*(?:[-*•]\s*)?(?=\S*\d)\S{4,}\s*$/;
+const FILLED = /[^\s\ufffc]/; // not blank, nor only pictures (U+FFFC)
+const HIDDEN = "[hidden: password or code]"; // no digest: a four-digit code could be worked out from one
 
-/** The events notes make, as stored. Each note is read for credentials before anything is substituted: one with a value
- *  below its label keeps only its title and dates (`withheld`), one with values on their labels' lines has them
- *  redacted whole, and then the transcript redactor's shapes go in one scanner run. A note's time is when it was last
- *  edited; when it was made is in its text and data. NULs (Postgres text refuses them; a note pasted from a terminal had
- *  them between its words) become spaces. */
+/** The lines of a note, its title first, without the values below labels ("Garage PIN:\n4821", "Door code\n\n80642").
+ *  One such value makes the note one that holds credentials, and there any line ending in a label counts: the lines
+ *  under it go, to the next blank one. How far a list of codes runs past that cannot be told, so from there on only
+ *  writing stays (a line of five words or more with no digit, tab or secret word), and a code alone on a line never. */
+function withoutBelow(lines: readonly string[]): readonly string[] {
+  const holds = lines.some((line, at) => {
+    if (!ENDS_IN_LABEL.test(line)) return false;
+    let next = at + 1;
+    while (next < lines.length && !FILLED.test(lines[next]!)) next++;
+    const below = lines[next] ?? "";
+    // a picture under "Pin:" is the map it names
+    const named = NAMES_A_THING.test(line) || /\bpin\b/i.test(line) && lines.slice(at + 1, next).some(each => each.includes("\ufffc"));
+    return named ? LOOKS_SECRET.test(below) && !/^\s*(?:19|20)\d\d\b/.test(below) : below !== "" && /:\s*$/.test(line) || LOOKS_SECRET.test(below);
+  });
+  if (!holds) return lines;
+  const kept: string[] = [];
+  let under = false, value: "next" | "here" | undefined;
+  for (const line of lines) {
+    if (!FILLED.test(line)) {
+      if (value === "here") value = undefined;
+      kept.push(line);
+      continue;
+    }
+    const writing = !/[\d\t]/.test(line) && !HOLDS_WORD.test(line) && line.trim().split(/\s+/).length >= 5;
+    if (!value && !ONE_CODE.test(line) && (!under || writing)) kept.push(line);
+    else if (kept.at(-1) !== HIDDEN) kept.push(HIDDEN);
+    if (value === "next") value = "here";
+    if (ENDS_IN_LABEL.test(line)) { under = true; value = "next"; }
+  }
+  return kept;
+}
+
+/** The events notes make, as stored. Each note is read for credentials before anything is substituted: values below
+ *  their labels go first, then values on their labels' lines, and then the transcript redactor's shapes in one scanner
+ *  run. A note's time is when it was last edited; when it was made is in its text and data. NULs (Postgres text refuses
+ *  them; a note pasted from a terminal had them between its words) become spaces. */
 export async function noteEvents(notes: readonly Note[]): Promise<NewEvent[]> {
   const day = (iso: string) => localTime(Date.parse(iso)).slice(0, 10);
-  const inline = (text: string) => text.replace(INLINE, (_, label: string, value: string) => `${label}${redactionMarker("credential-label", value)}`);
+  const inline = (text: string) => text.replace(INLINE, (all, label: string, value: string) => NAMES_A_THING.test(label) && !LOOKS_SECRET.test(value) ? all : label + HIDDEN);
   return redactValue(notes.map(note => {
-    const title = (note.title || "(untitled note)").replace(/\u0000/g, " "), text = note.text.replace(/[\u0000\u00a0]/g, " ").trim();
-    const withheld = !note.locked && BELOW.test(`${title}\n${text}`);
+    const title = (note.title || "(untitled note)").replace(/\u0000/g, " ");
+    const lines = note.text.replace(/[\u0000\u00a0]/g, " ").trim().split(/\r\n?|\n/);
     return {
       kind: "apple.note" as const, source: SOURCE, external_id: note.id, at: note.modified, title: inline(title),
       body: `Apple Note in ${note.folder}, created ${day(note.created)}, last edited ${day(note.modified)}${note.shared ? ", shared" : ""}\n\n${
-        note.locked ? "(Locked: its text stays in Notes.)" : withheld ? WITHHELD : inline(text)}${note.attachments.length ? `\n\nAttachments: ${note.attachments.join(", ")}` : ""}`,
-      data: { folder: note.folder, created: note.created, modified: note.modified, locked: note.locked, shared: note.shared, attachments: note.attachments, withheld },
+        note.locked ? "(Locked: its text stays in Notes.)" : inline(withoutBelow([title, ...lines]).slice(1).join("\n"))}${note.attachments.length ? `\n\nAttachments: ${note.attachments.join(", ")}` : ""}`,
+      data: { folder: note.folder, created: note.created, modified: note.modified, locked: note.locked, shared: note.shared, attachments: note.attachments },
     };
   }));
 }
