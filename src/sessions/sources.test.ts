@@ -58,6 +58,7 @@ describe("parseSession", () => {
       ompMessage("u", { role: "user", attribution: "user", content: "Owner fork request" }));
     const fork = parseSession(source, "omp", "/sessions/project/2026-10-01_child.jsonl")!;
     expect(fork.parentId).toBeNull();
+    expect(fork.forkedFrom).toBe("parent");
     expect(fork.parts[0]!.kind).toBe("prompt");
     const self = parseSession(raw({ ...ompHeader, parentSession: "/sessions/project/2026-10-01_session-one.jsonl" },
       ompMessage("u", { role: "user", attribution: "user", content: "Worker request" })), "omp", "/sessions/project/2026-10-01_session-one/Worker.jsonl")!;

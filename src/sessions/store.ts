@@ -31,21 +31,21 @@ export async function storeSession(pool: Pool, archived: ArchivedSession): Promi
   try {
     await client.query("BEGIN");
     await client.query(`INSERT INTO memory.sessions
-      (id,root_id,harness,original_path,archive_path,source_fingerprint,source_bytes,parent_id,cwd,project,title,started,ended,scope,scratch,prompt_count,part_count,chat_runs)
-      VALUES ($1,$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)
+      (id,root_id,harness,original_path,archive_path,source_fingerprint,source_bytes,parent_id,cwd,project,title,started,ended,scope,scratch,prompt_count,part_count,chat_runs,forked_from)
+      VALUES ($1,$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)
       ON CONFLICT (id) DO UPDATE SET harness=excluded.harness,original_path=excluded.original_path,archive_path=excluded.archive_path,
       source_fingerprint=excluded.source_fingerprint,source_bytes=excluded.source_bytes,parent_id=excluded.parent_id,cwd=excluded.cwd,
       project=excluded.project,title=excluded.title,started=excluded.started,ended=excluded.ended,scope=excluded.scope,scratch=excluded.scratch,
       chat_runs=memory.merge_chat_runs(memory.sessions.chat_runs,excluded.chat_runs),
-      prompt_count=excluded.prompt_count,part_count=excluded.part_count,updated_at=now()`,
+      prompt_count=excluded.prompt_count,part_count=excluded.part_count,forked_from=excluded.forked_from,updated_at=now()`,
     [s.id, s.harness, s.originalPath, archived.archivePath, archived.sourceFingerprint, archived.sourceBytes, s.parentId,
       texts[2] || null, texts[1] || null, texts[0] || null, s.started, s.ended, s.scope, s.scratch,
-      parts.filter(part => part.kind === "prompt").length, parts.length, s.harness === "dross" ? s.chatRuns ?? {} : null]);
+      parts.filter(part => part.kind === "prompt").length, parts.length, s.harness === "dross" ? s.chatRuns ?? {} : null, s.forkedFrom ?? null]);
     // Publish ancestry with the parts, so a new child cannot escape its parent's private mark.
     await client.query(`UPDATE memory.sessions SET
       root_id=coalesce((SELECT root_id FROM memory.sessions WHERE id=$2),$2,id),
-      ancestor_ids=ARRAY[id] || coalesce((SELECT ancestor_ids FROM memory.sessions WHERE id=$2),CASE WHEN $2::text IS NULL THEN '{}'::text[] ELSE ARRAY[$2] END)
-      WHERE id=$1`, [s.id, s.parentId]);
+      ancestor_ids=ARRAY[id] || coalesce((SELECT ancestor_ids FROM memory.sessions WHERE id=$3),CASE WHEN $3::text IS NULL THEN '{}'::text[] ELSE ARRAY[$3] END)
+      WHERE id=$1`, [s.id, s.parentId, s.parentId ?? s.forkedFrom ?? null]);
     await client.query("DELETE FROM memory.session_parts WHERE session_id=$1", [s.id]);
     for (let offset = 0; offset < parts.length; offset += 1000) {
       await client.query(`INSERT INTO memory.session_parts (session_id,entry,ordinal,at,role,kind,tool,scope,text,cites)
@@ -62,14 +62,15 @@ export async function storeSession(pool: Pool, archived: ArchivedSession): Promi
 }
 
 export async function resolveSessionRoots(pool: Pool, parents: ReadonlyMap<string, string> = new Map()): Promise<void> {
+  // root_id follows workers up to the session that started them; ancestor_ids, which privacy reads, also crosses forks.
   await pool.query(`WITH RECURSIVE tree AS (
-    SELECT id,coalesce($1::jsonb ->> id,parent_id) AS parent_id FROM memory.sessions
-  ), ancestors AS (
-    SELECT id,parent_id,parent_id AS next_id,id AS root_id,ARRAY[id] AS path FROM tree
+    SELECT id,coalesce($1::jsonb ->> id,parent_id) AS parent_id,forked_from FROM memory.sessions
+  ), climb AS (
+    SELECT id,parent_id,parent_id AS next_id,id AS root_id,ARRAY[id] AS path,false AS forked,coalesce(parent_id,forked_from) AS up FROM tree
     UNION ALL
-    SELECT a.id,a.parent_id,s.parent_id,s.id,a.path || s.id FROM ancestors a JOIN tree s ON s.id=a.next_id
-    WHERE NOT s.id=ANY(a.path)
-  ), roots AS (SELECT DISTINCT ON (id) id,parent_id,root_id,path FROM ancestors ORDER BY id,cardinality(path) DESC)
+    SELECT c.id,c.parent_id,s.parent_id,CASE WHEN c.forked OR c.next_id IS NULL THEN c.root_id ELSE s.id END,c.path || s.id,c.forked OR c.next_id IS NULL,coalesce(s.parent_id,s.forked_from)
+    FROM climb c JOIN tree s ON s.id=c.up WHERE NOT s.id=ANY(c.path)
+  ), roots AS (SELECT DISTINCT ON (id) id,parent_id,root_id,path FROM climb ORDER BY id,cardinality(path) DESC)
   UPDATE memory.sessions s SET parent_id=r.parent_id,root_id=r.root_id,ancestor_ids=r.path FROM roots r
   WHERE s.id=r.id AND (s.parent_id,s.root_id,s.ancestor_ids) IS DISTINCT FROM (r.parent_id,r.root_id,r.path)`, [Object.fromEntries(parents)]);
 }

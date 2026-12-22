@@ -21,6 +21,8 @@ export interface SessionTranscript {
   harness: SessionHarness;
   originalPath: string;
   parentId: string | null;
+  /** The session a top-level fork was started from: its prompts are still the owner's, but a private mark on that one covers it. */
+  forkedFrom?: string | null;
   cwd: string | null;
   project: string | null;
   title: string | null;

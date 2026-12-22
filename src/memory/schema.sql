@@ -350,6 +350,8 @@ create table if not exists memory.sessions (
 	part_count integer not null,
 	updated_at timestamptz not null default now()
 );
+-- The session a top-level fork was started from. It is in ancestor_ids, which only privacy reads, and not in parent_id or root_id.
+alter table memory.sessions add column if not exists forked_from text;
 -- Dross message id -> every run that used it. A message can prompt another run on retry.
 -- NULL denotes a pre-migration transcript whose archive has not yet been read.
 alter table memory.sessions add column if not exists chat_runs jsonb;
@@ -589,6 +591,8 @@ begin
 	with hidden as materialized (
 		select unnest(marked) as id
 		union select 'session:'||memory.hidden_session_ids()
+		-- the marked session's own items are in marked; these are the items of every session started from it
+		union select i.id from memory.items i join memory.hidden_session_ids() s(id) on i.thread=s.id
 		union select 'session:'||p.session_id||'#'||p.entry from memory.hidden_session_parts(marked) p
 	)
 	select id from hidden
@@ -667,6 +671,35 @@ begin
 		(cut->>'from')::timestamptz, (cut->>'to')::timestamptz, (cut->>'top')::int;
 end $$;
 revoke execute on function memory.session_parts_containing(text, jsonb, text[]) from public;
+
+-- What the watcher (watch/) decided at each moment it looked at, and what became of the notes it sent. `spent` is each
+-- model's input, cached and output tokens. The rows quote the record, and it is in brain because agents' SQL reads all of memory.
+create table if not exists brain.watch (
+	id bigint generated always as identity primary key,
+	session text not null,
+	harness text not null,
+	project text not null default '',
+	title text not null default '',
+	at timestamptz not null default now(),
+	trigger text not null,
+	ended text not null,
+	ms int not null,
+	spent jsonb not null default '{}',
+	doing text not null default '',
+	note text,
+	quote text,
+	different text,
+	source_id text,
+	source text,
+	source_at timestamptz,
+	source_who text,
+	source_title text,
+	handed_at timestamptz,
+	outcome text,
+	did text
+);
+create index if not exists watch_notes on brain.watch (at desc) where note is not null;
+create index if not exists watch_by_session on brain.watch (session, at desc);
 
 -- memory-mcp's writer role, when it exists (`nbrain init` creates it with its password; memory_reader, the read-only role
 -- memory_ro logs in through, is created and granted by records.ts prepareReader): memory_writer may INSERT a capture

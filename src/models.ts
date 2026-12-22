@@ -16,6 +16,12 @@ export const ROLE_SEEDS = {
   cards: { model: "anthropic/claude-sonnet-5-5", thinking: "off" },
   extraction: { model: "anthropic/claude-haiku-5-5", thinking: "off" },
   topics: { model: "anthropic/claude-sonnet-5-6", thinking: "off" },
+  // the watcher (watch/decide.ts): scout writes searches and names items that might matter, on every moment; notes reads only
+  // those, decides whether to interrupt and writes the note; outcome says afterwards what the agent did with it. A scout that
+  // reasons before it answers reads better here: DeepSeek kept 40 of 50 useful moments while passing 38% of them on.
+  scout: { model: "deepseek/deepseek-v4.1-flash", thinking: "off" },
+  notes: { model: "anthropic/claude-sonnet-5-6", thinking: "low" },
+  outcome: { model: "anthropic/claude-sonnet-5-6", thinking: "low" },
 } satisfies Record<string, { model: string; thinking: Thinking }>;
 export type Role = keyof typeof ROLE_SEEDS;
 type Choice = { model: string; thinking: Thinking };
@@ -48,10 +54,23 @@ const apiKey = () => process.env.LLM_API_KEY ?? (process.env.LLM_API_KEY_FILE ? 
  *  gateway passes a refusal on as an upstream error whose message begins "Refusal". */
 export class RefusalError extends Error {}
 
+/** What one call read and wrote, in tokens. */
+export interface Usage { model: string; input: number; cached: number; output: number }
+
+/** Models whose providers train on what they are sent, from the JSON file TRAINS_ON_INPUTS names ({"models": ["provider/id", …]}).
+ *  None of the brain's calls go to one, whatever a role is set to; a list that is named and can't be read stops them all. */
+function refuseTraining(model: string): void {
+  const file = process.env.TRAINS_ON_INPUTS;
+  if (!file) return;
+  const { models } = JSON.parse(readFileSync(file, "utf8")) as { models: string[] };
+  if (models.some(listed => listed === model || model.endsWith(`/${listed}`) || listed.endsWith(`/${model}`))) throw new Error(`${model} trains on what it is sent; choose another model for this role`);
+}
+
 /** One completion on a role's current model; returns the assistant text. `session` keeps one conversation's cache warm on
- *  one account; `signal` ends a call its caller stopped waiting for. */
-export async function complete(input: { role: Role; messages: ChatMessage[]; session?: string; maxTokens?: number; signal?: AbortSignal }): Promise<string> {
+ *  one account; `signal` ends a call its caller stopped waiting for; `used` hears what the call spent. */
+export async function complete(input: { role: Role; messages: ChatMessage[]; session?: string; maxTokens?: number; signal?: AbortSignal; used?: (usage: Usage) => void }): Promise<string> {
   const { model, thinking } = await roleChoice(input.role);
+  refuseTraining(model);
   const body = JSON.stringify({
     model,
     messages: input.messages,
@@ -83,7 +102,8 @@ export async function complete(input: { role: Role; messages: ChatMessage[]; ses
       const Failure = /"message":\s*"Refusal\b/.test(reply) ? RefusalError : Error;
       throw new Failure(`model endpoint ${gateway}: ${response.status} ${reply}`);
     }
-    const json = (await response.json()) as { choices: { message: { content: string } }[] };
+    const json = (await response.json()) as { choices: { message: { content: string } }[]; usage?: { prompt_tokens?: number; completion_tokens?: number; prompt_tokens_details?: { cached_tokens?: number } } };
+    input.used?.({ model, input: json.usage?.prompt_tokens ?? 0, cached: json.usage?.prompt_tokens_details?.cached_tokens ?? 0, output: json.usage?.completion_tokens ?? 0 });
     return json.choices[0]?.message.content ?? "";
   }
   throw lastError;

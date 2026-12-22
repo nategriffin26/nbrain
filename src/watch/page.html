@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" media="(prefers-color-scheme: light)" content="#ffffff">
+<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#000000">
+<meta name="referrer" content="no-referrer">
+<title>Notes</title>
+<style>
+:root {
+  --ground: #fff; --ink: #111113; --quiet: #6d6d73; --line: rgb(0 0 0 / .1); --press: rgb(0 0 0 / .05); --off: #e4e4e7;
+  --accent: #c02a14; --good: #177a3c; --gutter: 24px;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --ground: #000; --ink: #f4f4f5; --quiet: #98989f; --line: rgb(255 255 255 / .14); --press: rgb(255 255 255 / .08); --off: #39393d; --accent: #ff6b52; --good: #4cc774; }
+}
+* { box-sizing: border-box; margin: 0; -webkit-tap-highlight-color: transparent; }
+html { background: var(--ground); -webkit-text-size-adjust: 100%; }
+body { max-width: 720px; margin-inline: auto; padding: max(28px, env(safe-area-inset-top)) 0 max(48px, env(safe-area-inset-bottom)); color: var(--ink); font: 17px/1.35 -apple-system, BlinkMacSystemFont, system-ui, sans-serif; -webkit-font-smoothing: antialiased; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 10px; }
+header { display: flex; align-items: center; justify-content: space-between; padding: 0 var(--gutter) 6px; }
+h1 { font-size: 34px; line-height: 1.12; font-weight: 700; letter-spacing: -.022em; }
+[role=switch] { position: relative; flex: none; width: 52px; height: 44px; border: 0; background: none; touch-action: manipulation; }
+[role=switch]::before { content: ""; position: absolute; inset: 6px 0; border-radius: 16px; background: var(--off); transition: background-color .2s ease-out; }
+[role=switch]::after { content: ""; position: absolute; top: 8px; left: 2px; width: 28px; height: 28px; border-radius: 50%; background: #fff; box-shadow: 0 1px 3px rgb(0 0 0 / .25); transition: transform .2s cubic-bezier(.32, .72, 0, 1); }
+[role=switch][aria-checked=true]::before { background: var(--good); }
+[role=switch][aria-checked=true]::after { transform: translateX(20px); }
+h2 { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 10px; padding: 26px var(--gutter) 6px; font-size: 21px; font-weight: 650; letter-spacing: -.015em; }
+h2 small { font-size: 15px; font-weight: 400; letter-spacing: 0; color: var(--quiet); font-variant-numeric: tabular-nums; }
+summary { display: block; padding: 15px var(--gutter); cursor: default; touch-action: manipulation; transition: background-color .15s ease-out; }
+summary::-webkit-details-marker { display: none; }
+summary:active { background: var(--press); transition-duration: 0s; }
+@media (hover: hover) { summary:hover { background: var(--press); } }
+details { position: relative; }
+details::after { content: ""; position: absolute; inset: auto var(--gutter) 0; height: .5px; background: var(--line); }
+p, dd { overflow-wrap: anywhere; text-wrap: pretty; }
+summary p + p { margin-top: 6px; font-size: 15px; color: var(--quiet); }
+b { font-weight: 600; color: var(--ink); }
+.used b { color: var(--good); } .wrong b { color: var(--accent); }
+summary small { display: flex; gap: 8px; margin-top: 6px; font-size: 14px; color: var(--quiet); font-variant-numeric: tabular-nums; }
+summary small span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+summary small time { flex: none; }
+blockquote { padding: 2px var(--gutter) 6px; font-size: 16px; }
+blockquote cite { display: block; margin-top: 5px; font-size: 14px; font-style: normal; color: var(--quiet); }
+.doing { padding: 6px var(--gutter) 18px; font-size: 15px; color: var(--quiet); white-space: pre-line; }
+.more, .failed button { display: block; min-height: 44px; margin: 10px var(--gutter); padding: 0; border: 0; background: none; color: var(--accent); font: inherit; font-weight: 600; }
+.failed { padding: 26px 0; } .failed p, .none { padding: 26px var(--gutter); color: var(--quiet); }
+[hidden] { display: none !important; }
+@media (min-width: 1000px) { body { --gutter: 48px; } }
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+</style>
+</head>
+<body>
+<header><h1>Notes</h1><button role="switch" aria-label="Notes" aria-checked="false" hidden></button></header>
+<main></main>
+<button class="more" hidden>Earlier notes</button>
+<script type="module">
+if (!location.pathname.endsWith("/")) history.replaceState(null, "", `${location.pathname}/`);
+const $ = selector => document.querySelector(selector);
+const make = (tag, props = {}, ...children) => { const node = Object.assign(document.createElement(tag), props); node.append(...children); return node; };
+const main = $("main"), toggle = $("[role=switch]"), more = $(".more");
+const OUTCOMES = { used: "Used", knew: "Already knew", nothing: "Changed nothing", wrong: "Wrong" };
+const SOURCES = { imessage: "Text", gmail: "Mail", notebook: "Notebook", chat: "Chat", omp: "Coding session", session: "Session", research: "Research", x: "Bookmark", saved: "Saved page", calendar: "Calendar", notes: "Apple Note", monarch: "Money", skill: "Skill" };
+const dayOf = at => new Date(at).toLocaleDateString("en-CA");
+const dayName = day => {
+  const today = new Date(), yesterday = new Date(Date.now() - 864e5);
+  if (day === dayOf(today)) return "Today";
+  if (day === dayOf(yesterday)) return "Yesterday";
+  return new Date(`${day}T12:00`).toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" });
+};
+const short = at => new Date(at).toLocaleDateString(undefined, { month: "short", day: "numeric", ...(new Date(at).getFullYear() === new Date().getFullYear() ? {} : { year: "numeric" }) });
+let last, counts = new Map(), open = new Set();
+
+function row(note) {
+  const became = note.outcome ? [OUTCOMES[note.outcome], note.did] : note.handed_at ? ["With the agent"] : Date.now() - new Date(note.at) > 6e5 ? ["Came too late"] : ["On its way"];
+  const where = [...new Set([note.harness === "dross" ? "Chat" : note.project, note.title].filter(Boolean))].join(" · ");
+  const details = make("details", { open: open.has(note.id) },
+    make("summary", {}, make("p", { textContent: note.note }),
+      make("p", { className: note.outcome ?? "" }, make("b", { textContent: became[0] }), became[1] ? ` ${became[1]}` : ""),
+      make("small", {}, make("span", { textContent: where }), make("time", { dateTime: note.at, textContent: new Date(note.at).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }) }))),
+    make("blockquote", {}, `“${note.quote}”`, make("cite", { textContent: [SOURCES[note.source] ?? note.source, note.source_who, note.source_title, short(note.source_at)].filter(Boolean).filter((text, at, all) => all.indexOf(text) === at).join(" · ") })),
+    make("p", { className: "doing", textContent: note.doing }));
+  details.ontoggle = () => { details.open ? open.add(note.id) : open.delete(note.id); };
+  return details;
+}
+
+function heading(day) {
+  const seen = counts.get(day);
+  const small = seen && make("small", { textContent: [`${seen.notes} in ${seen.looks} moments`, seen.judged && `${seen.used} of ${seen.judged} used`, seen.failed && `${seen.failed} failed`].filter(Boolean).join(" · ") });
+  return make("h2", {}, dayName(day), ...(small ? [small] : []));
+}
+
+function show(notes, fresh) {
+  if (fresh) { main.replaceChildren(); last = undefined; }
+  for (const note of notes) {
+    const day = dayOf(note.at);
+    if (day !== last) main.append(heading(day));
+    last = day;
+    main.append(row(note));
+  }
+  if (fresh && !notes.length) main.append(make("p", { className: "none", textContent: "No notes yet" }));
+}
+
+let pages = 1, shown = "";
+async function load() {
+  try {
+    const answers = []; let before;
+    for (let page = 0; page < pages; page++) {
+      const answer = await fetch(`notes${before ? `?before=${before}` : ""}`).then(reply => { if (!reply.ok) throw new Error(reply.status); return reply.json(); });
+      answers.push(answer); before = answer.notes.at(-1)?.id;
+      if (answer.notes.length < 60) break;
+    }
+    const notes = answers.flatMap(answer => answer.notes), state = JSON.stringify(answers);
+    toggle.hidden = false;
+    toggle.setAttribute("aria-checked", String(answers[0].on));
+    if (state === shown) return;
+    shown = state;
+    counts = new Map(answers[0].days.map(day => [day.day, day]));
+    show(notes, true);
+    more.hidden = answers.at(-1).notes.length < 60;
+  } catch {
+    if (!shown) main.replaceChildren(make("div", { className: "failed" }, make("p", { textContent: "The brain did not answer." }), make("button", { textContent: "Try again", onclick: load })));
+  }
+}
+more.onclick = () => { pages++; load(); };
+toggle.onclick = async () => {
+  const on = toggle.getAttribute("aria-checked") !== "true";
+  toggle.setAttribute("aria-checked", String(on));
+  const answer = await fetch("switch", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ on }) }).then(reply => reply.json()).catch(() => ({ on: !on }));
+  toggle.setAttribute("aria-checked", String(answer.on));
+};
+load();
+setInterval(() => { if (!document.hidden) load(); }, 15_000);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) load(); });
+</script>
+</body>
+</html>

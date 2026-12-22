@@ -102,6 +102,12 @@ function parseData(value: unknown): Row {
   try { return row(JSON.parse(value)); } catch { return {}; }
 }
 
+/** The session a top-level fork names in its header, by id. */
+function ompFork(header: Row): string | null {
+  const named = string(header.parentSession);
+  return named ? basename(named, ".jsonl").replace(/^\d{4}-\d{2}-\d{2}.*_/, "") : null;
+}
+
 // A top-level fork can name a previous session. Only workers live below a dated session directory.
 function ompParent(originalPath: string, header: Row): { id: string; path?: string } | null {
   const dated = /^\d{4}-\d{2}-\d{2}.*_/;
@@ -189,6 +195,7 @@ export function parseSession(raw: Buffer, harness: SessionHarness, originalPath:
       result.started = iso(header.timestamp);
       const parent = ompParent(originalPath, header);
       result.parentId = parent?.id ?? null;
+      if (!parent) result.forkedFrom = ompFork(header);
       for (const [index, r] of rows.entries()) {
         if ((r.type === "title" || r.type === "title_change") && string(r.title)) result.title = String(r.title).replace(/[\uE000-\uF8FF\u{F0000}-\u{10FFFF}]/gu, "").trim();
         if (r.type !== "message") continue;

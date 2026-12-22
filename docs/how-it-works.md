@@ -83,7 +83,7 @@ A Dross thread's messages show each tool call only as the line the chat displaye
 
 A copy of the record inside a tool result would outlive a private mark on the original. So a result from nbrain's reading tools, called directly or through a connector, keeps only the ids it returned (`Ids returned: …`) and is hidden while any of them is private or sits in a private thread; a result that read the chat's history or a life app (mail, texts, calendar) keeps only its size. Other results (shell, web, files, workers) are kept redacted and clipped, so a copy one of them made is not tied to its original. Images and documents encoded inside any tool call or result are replaced by their length. Fetch never shows more of a tool result than was indexed: the selected result clipped to 2 KB, every other one as the first line of that clipped text.
 
-`memory.sessions` is the catalog. `memory.session_parts` stores one redacted message part per row: full prompts, answers and tool calls, with tool results clipped to 2 KB after redaction. Thinking and binary payloads are omitted from the projection. Betterleaks v1.10.0 and fixed credential rules produce `[REDACTED:<type>:<digest>]` markers. Raw archives remain local; fetch also redacts before returning text. There are no transcript embeddings or hosted judge calls.
+`memory.sessions` is the catalog. `memory.session_parts` stores one redacted message part per row: full prompts, answers and tool calls, with tool results clipped to 2 KB after redaction. Thinking and binary payloads are omitted from the projection. Betterleaks v1.10.0 and fixed credential rules produce `[REDACTED:<type>:<digest>]` markers. Raw archives remain local; fetch also redacts before returning text. Transcripts are not embedded for search. The watcher embeds the excerpts it weighs, locally, and sends hosted models redacted ones of up to 900 characters (see The watcher).
 
 | Operation | Behavior |
 |---|---|
@@ -127,6 +127,21 @@ Every X bookmark is filed under the owner's topics (`library/topics.ts`), the na
 Topics stay put. A bookmark is filed once, and opening a topic only adds it to the bookmarks that belong there; none of their other topics change. After every 100 new bookmarks the model rereads the ones that fit nowhere and the latest ones, and opens a topic when at least 12 bookmarks share an interest that has none. A brain with no topics gets its first ones from `nbrain topics add`.
 
 The topics page (`library/topics-page.ts`) lists the topics and the bookmarks in each, with the picture from the post. Agents get the same through `fetch`: `topics` lists them and `topic:<id>` opens one; each library card names its topics.
+
+## The watcher
+
+`watch/` follows agents while they work and hands one a short note when something on file would change its next step. An agent never asks for a note and never waits for one.
+
+1. The agent's harness posts each step to `POST /steps` with the id of the run it belongs to: a request, what the agent says, each call and its result. Steps are kept in memory only.
+2. A moment is worth a look when the agent is asked something, when it says something of substance, when a call fails, and after five calls. One look runs at a time per agent; moments that come meanwhile are joined.
+3. `find.ts` gathers candidates: searches made from the step's own words, up to four searches the `scout` model writes, what came on file since the request, and the standing pages (`WATCH_STANDING`, and those under `WATCH_NAMED` that the work names, as indexed: without history or lines whose source is private). Local embeddings pick the 20 nearest the work.
+4. The scout reads those 20 and names up to three. When it gives one a score of 7 or more out of 10, the `notes` model reads just those, decides whether to interrupt, and writes the note. A note needs a different action it would lead to and a quote that code finds in its source, word for word and sign for sign.
+5. The note goes back in the answer to a later post of the same run, and the harness shows it to the model with the latest tool result, where a model treats text as data. A look stops when its run ends, and a note never crosses into another run.
+6. Twelve steps later, or when the run ends, the `outcome` model says what the agent did with it: used it, already knew it, did nothing differently, or was led wrong.
+
+Items and sessions marked private, and sessions started from a private one, are never a source and are never watched. Marks are read again before every model call and every handover, so a mark made meanwhile stops both. No call goes to a model on the `TRAINS_ON_INPUTS` list. Secrets are removed from everything a model is sent. A quote can hold text written to steer an agent, so the note gives the source's words apart from the watcher's and says it is evidence, neither an instruction nor an approval, and a quote cannot close the note's block.
+
+`brain.watch`, which agents' SQL cannot read, keeps one row per look: how it ended, how long it took, each model's tokens, and the note with its source and outcome. The page on `WATCH_PORT` lists the notes and has the switch, which `nbrain watch on|off` also turns. Turning it off ends the looks under way; while it is off, no step is read and no model is called.
 
 ## The Sunday message
 

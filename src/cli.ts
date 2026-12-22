@@ -12,6 +12,7 @@ const COMMANDS: Record<string, Command> = {
   search: ["search the brain  <query> [--source a,b] [--limit n]", async () => searchCommand],
   skill: ["skills and styles: list | show <name> | check <dir>", async () => (await import("./skills/cli.js")).skillsCommand],
   topics: ["list, add, rename or drop the topics bookmarks are filed under", async () => (await import("./library/topics.js")).topicsCommand],
+  watch: ["say whether the watcher is on; watch off stops it, watch on starts it again", async () => (await import("./watch/server.js")).watchCommand],
   weekly: ["print this week's Sunday message  [--send]", async () => (await import("./weekly.js")).weeklyCommand],
   omp: ["read new omp sessions now", async () => (await import("./connectors/omp.js")).ompCommand],
   "repair-mail": ["read stored mail again; list (or with --apply rewrite) each text the reader now gets more from, or put a backup back  [--since <date>] [--until <date>] [--ids <file>] [--apply] | --restore <backup> [--apply]", async () => (await import("./connectors/repair-mail.js")).repairMailCommand],

@@ -35,13 +35,14 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/dev.brain.ingest.plist
 | `dev.brain.memory-mcp` | The MCP server, kept alive | `memory-mcp.out.log` |
 | `dev.brain.ingest` | Connectors and upkeep loops, kept alive | `brain-ingest.log` |
 | `dev.brain.topics-page` | The topics page on `127.0.0.1:$TOPICS_PAGE_PORT`, kept alive | `topics-page.log` |
+| `dev.brain.watch` | The watcher and its page on `127.0.0.1:$WATCH_PORT`, kept alive | `watch.log` |
 | `dev.brain.backup` | `bin/backup.sh` every 6 hours | `backup.log` |
 
 `bin/restart-memory-mcp.sh` restarts the launchd server without dropping a request.
 
 After an update that adds tables, restart ingest first: it creates them and lets the server's role read them.
 
-The topics page has no sign-in, so serve it only on a private network, for example `tailscale serve --bg --set-path /bookmarks http://127.0.0.1:8831`. Never publish it with Funnel.
+The topics page and the watcher's page have no sign-in, so serve them only on a private network, for example `tailscale serve --bg --set-path /bookmarks http://127.0.0.1:8831`. Never publish them with Funnel. Give the watcher's page a port of its own, so that no other page shares its origin: `tailscale serve --bg --https=8832 http://127.0.0.1:8832`, with that host and port in `WATCH_HOSTS`.
 
 ## Models
 
@@ -92,7 +93,7 @@ All in `$BRAIN_HOME/env`; [`env.example`](../env.example) has each one with a co
 | `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN` | | Workers AI, for the search judge |
 | `LLM_URLS` | `http://127.0.0.1:4000` | OpenAI-compatible endpoints, tried in order |
 | `LLM_API_KEY`, `LLM_API_KEY_FILE` | | The key, or a file holding it |
-| `MODEL_READING`, `MODEL_CARDS`, `MODEL_EXTRACTION` | `src/models.ts` | Per-role model, `model` or `model@thinking`: reading (image descriptions), cards (library cards, enrichment), extraction (records) |
+| `MODEL_READING`, `MODEL_CARDS`, `MODEL_EXTRACTION`, `MODEL_SCOUT`, `MODEL_NOTES`, `MODEL_OUTCOME` | `src/models.ts` | Per-role model, `model` or `model@thinking`: reading (image descriptions), cards (library cards, enrichment), extraction (records), scout, notes and outcome (the watcher) |
 | `CONNECTORS` | none | `gmail`, `imessage`, `calendar`, `notes`, `monarch`, `x`, `omp`, `sessions` |
 | `EXECUTOR_MCP_URL` | `http://127.0.0.1:4312/mcp` | Executor's MCP server |
 | `OMP_SESSIONS` | `~/.omp/agent/sessions` | omp session files |
@@ -108,6 +109,10 @@ All in `$BRAIN_HOME/env`; [`env.example`](../env.example) has each one with a co
 | `YTDLP_BIN`, `XURL_BIN` | `yt-dlp`, `xurl` | Reader binaries |
 | `PAGE_READER` | | The rendering page reader |
 | `TOPICS_PAGE_PORT` | `8831` | The topics page |
+| `WATCH_PORT` | `8832` | The watcher and its page |
+| `WATCH_HOSTS` | | Hosts besides this machine that the watcher's page answers to (comma list, port included) |
+| `WATCH_STANDING`, `WATCH_NAMED` | | Indexed pages the watcher reads whole (comma lists of `pages-<agent>:<path>`, a trailing slash for a folder): those that always hold, and those that hold when the work names them |
+| `TRAINS_ON_INPUTS` | | JSON file, `{"models": ["provider/id"]}`, of models no call may go to because they train on what they are sent |
 | `EVAL_QUESTIONS` | `$BRAIN_HOME/eval/memory-v2.json` | Default question file for `nbrain eval` |
 | `RESTIC_REPOSITORY`, `RESTIC_PASSWORD_FILE` | `$BRAIN_HOME/restic-password` | Backups |
 | `BACKUP_PATHS`, `BACKUP_HOST` | | More paths to back up; the snapshot's host name |
