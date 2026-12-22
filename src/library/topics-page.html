@@ -93,6 +93,9 @@ nav a:active, li a:active { background: var(--press); transition-duration: 0s; }
 </main>
 <script id="data" type="application/json">__TOPICS__</script>
 <script type="module">
+// behind a proxy path the page may be opened without its last slash, which its addresses hang from
+if (!location.pathname.endsWith("/")) history.replaceState(null, "", `${location.pathname}/${location.hash}`);
+
 const { topics, none } = JSON.parse(document.getElementById("data").textContent);
 const $ = (selector, root = document) => root.querySelector(selector);
 const make = (tag, props = {}, ...children) => { const node = Object.assign(document.createElement(tag), props); node.append(...children); return node; };
