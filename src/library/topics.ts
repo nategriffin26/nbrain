@@ -184,7 +184,7 @@ export interface Save { id: string; url: string; author: string; at: string; tex
 export function postWords(body: string): string {
   const post = /^## Post\n+### [^\n]*\n+([\s\S]*?)(?=\n+## |\n+### |\n+\[(?:Image|Video|GIF)|$(?![\s\S]))/m.exec(body)?.[1] ?? body;
   const words = post.replace(/https?:\/\/\S+/g, " ").replace(/\s+/g, " ").trim();
-  if (/[\p{L}\p{N}]/u.test(words)) return words.slice(0, 300);
+  if (/[\p{L}\p{N}]/u.test(words)) return words.length > 300 ? `${words.slice(0, 299).trimEnd()}…` : words;
   return /^## Linked pages\n+### (.+?)(?: — https?:\/\/\S+)?$/m.exec(body)?.[1] ?? "";
 }
 
