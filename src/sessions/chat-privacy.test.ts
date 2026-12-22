@@ -74,6 +74,29 @@ describe.runIf(!!process.env.TEST_DATABASE_URL)("chat privacy", () => {
   });
   afterEach(async () => { await reader?.end(); await pool?.end(); if (dir) await rm(dir, { recursive: true, force: true }); });
 
+  it("bug: the first session mark had every reader's statement read the marks once per session (0.3 s each, live)", async () => {
+    await pool.query(`INSERT INTO memory.sessions(id,root_id,ancestor_ids,harness,original_path,archive_path,source_fingerprint,source_bytes,scope,prompt_count,part_count)
+      SELECT 's'||n,'s'||(n-n%3),ARRAY['s'||(n-n%3),'s'||n],'omp','p'||n,'','',0,'work',0,0 FROM generate_series(3,302) n`);
+    await pool.query(`INSERT INTO memory.items(id,source,ext_id,kind,at,body,hash,origin,meta) VALUES
+        ('page','pages-helper','page','page','2026-12-01','lily','hash','page','{"citations":["gmail:lily"]}');
+      INSERT INTO memory.private(target,by) VALUES ('session:s3','test')`);
+    const client = await pool.connect();
+    const scans = async () => new Map((await client.query("SELECT relname, seq_scan + coalesce(idx_scan, 0) AS n FROM pg_stat_xact_user_tables WHERE relname IN ('private','messages')")).rows.map(row => [row.relname, Number(row.n)]));
+    try {
+      for (const read of ["memory.items", "memory.sessions", "memory.session_parts"]) {
+        await client.query("BEGIN; SET LOCAL ROLE memory_reader");
+        const before = await scans();
+        await client.query(`SELECT count(*) FROM ${read}`);
+        const after = await scans();
+        await client.query("ROLLBACK");
+        // a fixed number of passes over the marks, and one over the chats, however many sessions there are
+        expect(after.get("private")! - (before.get("private") ?? 0), read).toBeLessThan(100);
+        expect((after.get("messages") ?? 0) - (before.get("messages") ?? 0), read).toBeLessThan(2);
+      }
+    } finally { client.release(); }
+    expect((await reader.query("SELECT id FROM memory.sessions WHERE harness='omp' AND id IN ('s3','s4','s5','s6') ORDER BY id")).rows).toEqual([{ id: "s6" }]);
+  });
+
   it("protects every prompt, answer, card and subentry of an early-marked run, not the intervening correction", async () => {
     for (const db of [pool, reader]) {
       for (const exact of [true, false]) expect((await searchSessions(db, { query: "winterberry", exact }, life)).results).toEqual([]);

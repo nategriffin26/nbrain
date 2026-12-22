@@ -41,7 +41,7 @@ function dateBound(value: string, end: boolean): Date {
   return date;
 }
 export function sessionVisible(alias: string): string {
-  return `(${alias}.harness <> 'dross' OR ${alias}.chat_runs IS NOT NULL) AND memory.session_visible(${alias}.id,${alias}.root_id,${alias}.ancestor_ids,${alias}.harness)`;
+  return `${alias}.id NOT IN (SELECT memory.hidden_session_ids())`;
 }
 function sessionFilters(sql: Parameters, input: SessionWindow, access: SessionAccess, alias = "s"): string[] {
   const where = [`NOT ${alias}.scratch`, sessionVisible(alias)];

@@ -88,7 +88,8 @@ create table if not exists memory.items (
 	updated_at timestamptz not null default now()
 );
 create unique index if not exists items_by_ext on memory.items (source, ext_id);
-create index if not exists items_by_thread on memory.items (source, thread, at);
+create index if not exists items_by_conversation on memory.items (thread, source, at);
+drop index if exists memory.items_by_thread; -- the same columns with source first, which a session mark does not name
 create index if not exists items_by_at on memory.items (at);
 create index if not exists items_by_event on memory.items (event_id);
 -- search's exact mode (ILIKE on body or title): a full scan of the items took ~2 s.
@@ -397,9 +398,14 @@ revoke execute on function memory.chat_thread(text,text) from public;
 -- Keep the original marks, not copies: unmarking one must not undo another. Each row
 -- suppresses a whole thread, one message or one run. Follow both sides of a retry,
 -- even before a chat.turn item exists or after the source database is gone.
+--
+-- Every reader's statement runs these functions once per table it reads (the row policies below), so each one is one
+-- pass over whole sets that starts from the marks. A test per session cost nothing until the first session was marked,
+-- then 0.3 s a statement. Their row estimates are declared, and jit is off: on the default 1000 rows Postgres sorted
+-- every chat part and compiled each call for 30-100 ms.
 create or replace function memory.hidden_chat(session_only boolean)
 returns table(thread_id text, message_id text, run_id text)
-language plpgsql stable security definer set search_path = pg_catalog, pg_temp as $$
+language plpgsql stable security definer rows 100 set search_path = pg_catalog, pg_temp as $$
 declare
 	seeds text[];
 	live text := '';
@@ -439,26 +445,22 @@ begin
 			left join lateral jsonb_array_elements_text(e.value) r(id) on true
 			where s.harness='dross'
 		$query$ || live || $query$
-		), edges(a,b) as materialized (
-			select distinct edge.* from links l cross join lateral (values
-				('t:' || l.t, 'm:' || l.m), ('t:' || l.t, 'r:' || l.r),
-				('m:' || l.m, 'r:' || l.r), ('r:' || l.r, 'm:' || l.m)
-			) edge(a,b) where edge.a is not null and edge.b is not null
-		), hidden(k) as (
-			select unnest($1::text[])
+		), hides(kind,id,also,other) as (
+			select 't',t,'m',m from links union all select 't',t,'r',r from links
+			union all select 'm',m,'r',r from links union all select 'r',r,'m',m from links
+		), hidden(kind,id) as (
+			select left(k,1), substr(k,3) from unnest($1::text[]) k
 			union
-			select e.b from edges e join hidden h on h.k=e.a
+			select x.also, x.other from hidden h join hides x using (kind,id) where x.other is not null
 		)
-		select case when k like 't:%' then substr(k,3) end,
-			   case when k like 'm:%' then substr(k,3) end,
-			   case when k like 'r:%' then substr(k,3) end from hidden
+		select case kind when 't' then id end, case kind when 'm' then id end, case kind when 'r' then id end from hidden
 	$query$ using seeds;
 end $$;
 revoke execute on function memory.hidden_chat(boolean) from public;
 
 create or replace function memory.hidden_chat()
 returns table(thread_id text, message_id text, run_id text)
-language sql stable security definer set search_path = pg_catalog, pg_temp as $$
+language sql stable security definer set search_path = pg_catalog, pg_temp set jit = off as $$
 	select * from memory.hidden_chat(false)
 $$;
 revoke execute on function memory.hidden_chat() from public;
@@ -466,7 +468,7 @@ revoke execute on function memory.hidden_chat() from public;
 -- One turn can have a canonical ID and a legacy item ID. A session mark is
 -- absolute; ordinary item and thread marks still allow explicit life reads.
 create or replace function memory.chat_aliases(session_only boolean) returns setof text
-language sql stable security definer set search_path = pg_catalog, pg_temp as $$
+language sql stable security definer rows 100 set search_path = pg_catalog, pg_temp as $$
 	with chat as materialized (select * from memory.hidden_chat(session_only))
 	select 'chat:turn:'||run_id from chat where run_id is not null
 	union all select 'chat:'||message_id from chat where message_id is not null
@@ -478,36 +480,42 @@ language sql stable security definer set search_path = pg_catalog, pg_temp as $$
 $$;
 revoke execute on function memory.chat_aliases(boolean) from public;
 
--- Shared by MCP reads and row-level security, including legacy thread marks on ancestors.
-create or replace function memory.session_visible(session_id text, root_id text, ancestors text[], session_harness text)
-returns boolean language sql stable as $$
-	select not exists (
-		select 1 from memory.private p cross join unnest(array[session_id,root_id] || ancestors) a(id)
-		where p.target = 'session:' || a.id
-		or p.target = 'thread:' || case session_harness when 'dross' then 'chat' else session_harness end || ':' ||
-			case when session_harness='dross' then substring(a.id from 4) else a.id end
-	)
+-- Every item a mark names: the marked item, a chat turn under each of its ids, and all of a marked thread or session,
+-- whatever source holds the session's items.
+create or replace function memory.marked_items() returns setof text
+language sql stable security definer rows 100 set search_path = pg_catalog, pg_temp as $$
+	select target from memory.private
+	union all select memory.chat_aliases(false)
+	union all select i.id from (
+		select case when target like 'thread:%' then split_part(target,':',2) when target like 'session:dr:%' then 'chat' end,
+			substring(target from '^(?:thread:[^:]+:|session:dr:|session:)(.+)$')
+		from memory.private where target like 'thread:%' or target like 'session:%'
+	) v(source,thread) join memory.items i on i.thread=v.thread and (v.source is null or i.source=v.source)
 $$;
+revoke execute on function memory.marked_items() from public;
 
--- Sessions a reader may not see, for session_parts' row security. Security definer: the reader's own view of
--- memory.sessions already leaves them out.
+-- Sessions a reader may not see: each one a session or thread mark names and everything started from it, and a Dross
+-- transcript whose chat links are not read yet. MCP reads and the row policies both use this set. Security definer: the
+-- reader's own view of memory.sessions already leaves them out.
 create or replace function memory.hidden_session_ids() returns setof text
-language sql stable security definer set search_path = pg_catalog, pg_temp as $$
-	-- An unrelated private mail or text thread cannot match a session. Check namespaces once
-	-- before invoking the ancestry predicate for every session on each protected table read.
-	select s.id from memory.sessions s
-	where (s.harness='dross' and s.chat_runs is null)
-		or case when exists (select from memory.private where target like 'session:%')
-			or (case when s.harness='dross' then 'chat' else s.harness end) in
-				(select split_part(target,':',2) from memory.private where target like 'thread:%')
-		then not memory.session_visible(s.id, s.root_id, s.ancestor_ids, s.harness)
-		else false end
+language sql stable security definer rows 100 set search_path = pg_catalog, pg_temp set jit = off as $$
+	with marked as materialized (
+		select array_agg(case when target like 'thread:chat:%' then 'dr:'||substr(target,13)
+			else substring(target from '^(?:thread:[^:]+:|session:)(.+)$') end) as ids
+		from memory.private where target like 'session:%' or target like 'thread:%'
+	)
+	select id from memory.sessions where id = any((select ids from marked)::text[])
+		or root_id = any((select ids from marked)::text[]) or ancestor_ids && (select ids from marked)
+	union all select id from memory.sessions where harness='dross' and chat_runs is null
 $$;
 revoke execute on function memory.hidden_session_ids() from public;
+create index if not exists sessions_by_ancestor on memory.sessions using gin (ancestor_ids);
+create index if not exists sessions_unlinked on memory.sessions (id) where harness='dross' and chat_runs is null;
 
 -- Shared by SQL, both search modes, archive fetch and citation resolution. The
 -- reader's own view of session_parts cannot reconstruct the hidden prompt ranges.
-create or replace function memory.hidden_session_parts()
+-- `marked` is memory.marked_items(), which hidden_sources has already read.
+create or replace function memory.hidden_session_parts(marked text[])
 returns table(id bigint, session_id text, entry text)
 language sql stable security definer set search_path = pg_catalog, pg_temp as $$
 	with prompts as (
@@ -516,70 +524,60 @@ language sql stable security definer set search_path = pg_catalog, pg_temp as $$
 		union
 		select split_part(target,':',2),substring(target from '^omp:[^:]+:(.+)$')
 		from memory.private where target like 'omp:%'
-	), spans as (
-		select first.session_id,int4range(first.ordinal,(select min(n.ordinal) from memory.session_parts n
-			where n.session_id=first.session_id and n.kind='prompt' and n.ordinal>first.ordinal)) as span
+	), spans as materialized (
+		select first.session_id,first.ordinal,(select min(n.ordinal) from memory.session_parts n
+			where n.session_id=first.session_id and n.kind='prompt' and n.ordinal>first.ordinal) as next
 		from prompts t join memory.session_parts first on first.session_id=t.thread and first.entry=t.entry
 	)
 	select p.id,p.session_id,p.entry from spans t
-	join memory.session_parts p on p.session_id=t.session_id and p.ordinal <@ t.span
+	join memory.session_parts p on p.session_id=t.session_id and p.ordinal>=t.ordinal and (t.next is null or p.ordinal<t.next)
 	union all
 	-- A thread's entries start with their message id, a tool trace's with its run id.
-	select p.id,p.session_id,p.entry from memory.hidden_chat() h
-	join memory.session_parts p on split_part(p.entry,':',1)=coalesce(h.message_id,h.run_id) and p.session_id like 'dr:%'
+	select p.id,p.session_id,p.entry from (select distinct substring(id from '^chat:(?:turn:)?(.+)$') as key from unnest(marked) id) h
+	join memory.session_parts p on split_part(p.entry,':',1)=h.key and p.session_id like 'dr:%'
 	union all
 	-- A tool result that names record items in place of copying them is hidden while any of them is.
-	select p.id,p.session_id,p.entry from memory.session_parts p
-	where p.cites is not null and p.cites && array(
-		select target from memory.private
-		union all select memory.chat_aliases(false)
-		union all select i.id from memory.private v join memory.items i
-			on i.source=split_part(v.target,':',2) and i.thread=substring(v.target from '^thread:[^:]+:(.+)$')
-		union all select i.id from memory.private v join memory.items i
-			on i.source='chat' and i.thread=substring(v.target from '^session:dr:(.+)$')
-		union all select i.id from memory.private v join memory.items i
-			on i.source='omp' and i.thread=substring(v.target from '^session:(.+)$'))
+	select p.id,p.session_id,p.entry from memory.session_parts p where p.cites is not null and p.cites && marked
+$$;
+revoke execute on function memory.hidden_session_parts(text[]) from public;
+create or replace function memory.hidden_session_parts()
+returns table(id bigint, session_id text, entry text)
+language sql stable security definer set search_path = pg_catalog, pg_temp set jit = off as $$
+	select * from memory.hidden_session_parts(array(select memory.marked_items()))
 $$;
 revoke execute on function memory.hidden_session_parts() from public;
 
 -- All names of an excluded source, including the names a notebook line can
 -- retain after its raw item has been replaced. With no marks there is no scan.
 create or replace function memory.hidden_sources() returns setof text
-language plpgsql stable security definer set search_path = pg_catalog, pg_temp as $$
+language plpgsql stable security definer set search_path = pg_catalog, pg_temp set jit = off as $$
+declare
+	marked text[];
 begin
 	if not exists (select from memory.private) then return; end if;
+	marked := array(select memory.marked_items());
 	return query
-	with targets(id) as (
-		select target from memory.private
-		union all select 'session:'||memory.hidden_session_ids()
-		union all select 'session:'||p.session_id||'#'||p.entry from memory.hidden_session_parts() p
-		union all select memory.chat_aliases(false)
-		union all select i.id from memory.private v join memory.items i
-			on i.source=split_part(v.target,':',2) and i.thread=substring(v.target from '^thread:[^:]+:(.+)$')
-		union all select i.id from memory.private v join memory.items i
-			on i.source='chat' and i.thread=substring(v.target from '^session:dr:(.+)$')
-		union all select i.id from memory.private v join memory.items i
-			on i.source='omp' and i.thread=substring(v.target from '^session:(.+)$')
-	), hidden as materialized (
-		select distinct t.id from targets t where t.id is not null
+	with hidden as materialized (
+		select unnest(marked) as id
+		union select 'session:'||memory.hidden_session_ids()
+		union select 'session:'||p.session_id||'#'||p.entry from memory.hidden_session_parts(marked) p
 	)
 	select id from hidden
 	union select r.id from memory.records r join hidden h on h.id=r.item_id
-	union select i.id from memory.items i where i.source='record' and (
-		i.meta->>'item' in (select id from hidden) or exists (
-			select from jsonb_array_elements(i.meta->'sources') ref
-			where ref->>'item' in (select id from hidden)));
+	union select i.id from memory.items i where i.source='record' and (i.meta->>'item' in (select id from hidden)
+		or (select bool_or(ref->>'item' in (select id from hidden)) from jsonb_array_elements(i.meta->'sources') ref));
 end $$;
 revoke execute on function memory.hidden_sources() from public;
 
 -- A mark takes effect even before the page indexer's next pass. Older mirrors
 -- without verified source metadata stay closed until read from the committed tree.
 create or replace function memory.restricted_items() returns setof text
-language sql stable security definer set search_path = pg_catalog, pg_temp as $$
+language sql stable security definer set search_path = pg_catalog, pg_temp set jit = off as $$
+	with hidden(id) as materialized (select memory.hidden_sources())
 	select memory.chat_aliases(true)
-	union all select i.id from memory.items i join memory.private v on i.source='omp' and v.target='session:'||i.thread
-	union all select i.id from memory.items i where i.origin='page' and (
-		i.meta->'citations' is null or i.meta->'citations' ?| array(select memory.hidden_sources()))
+	union all select i.id from memory.private v join memory.items i on i.source='omp' and i.thread=substr(v.target,9) where v.target like 'session:%'
+	union all select i.id from memory.items i where i.origin='page' and (i.meta->'citations' is null
+		or (select bool_or(cited in (select id from hidden)) from jsonb_array_elements_text(i.meta->'citations') cited))
 $$;
 revoke execute on function memory.restricted_items() from public;
 create index if not exists items_by_page on memory.items (id) where origin='page';
@@ -597,8 +595,9 @@ drop policy if exists chunk_insert on memory.chunks;
 alter table memory.sessions enable row level security;
 drop policy if exists session_visibility on memory.sessions;
 create policy session_visibility on memory.sessions for select using (
-	current_user = 'memory_writer' OR ((harness <> 'dross' OR chat_runs is not null) AND memory.session_visible(id,root_id,ancestor_ids,harness))
+	current_user = 'memory_writer' OR id not in (select memory.hidden_session_ids())
 );
+drop function if exists memory.session_visible(text,text,text[],text);
 alter table memory.session_parts enable row level security;
 -- Parts are filtered by the few hidden sessions, not the thousands of visible ones: a visible-id array is re-sorted on
 -- every per-session index probe and estimated at a handful of rows, which planned wide session listings past the
@@ -655,7 +654,7 @@ do $$ begin
 		grant usage on all sequences in schema brain to memory_writer;
 		grant select, insert, delete on memory.private to memory_writer;
 		grant select (id, scope, harness) on memory.sessions to memory_writer;
-		grant execute on function memory.chat_thread(text,text) to memory_writer;
+		grant execute on function memory.chat_thread(text,text), memory.hidden_session_ids() to memory_writer;
 		if exists (select from information_schema.column_privileges where grantee = 'memory_writer' and table_schema = 'memory' and table_name = 'cards') then
 			revoke select (id), update (status, status_note, status_by, status_at, updated_at) on memory.cards from memory_writer;
 		end if;
