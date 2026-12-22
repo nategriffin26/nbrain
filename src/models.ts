@@ -43,6 +43,10 @@ export interface ChatMessage {
 const gateways = (process.env.LLM_URLS ?? "http://127.0.0.1:4000").split(",").map(url => url.trim()).filter(Boolean);
 const apiKey = () => process.env.LLM_API_KEY ?? (process.env.LLM_API_KEY_FILE ? readFileSync(process.env.LLM_API_KEY_FILE, "utf8").trim() : "");
 
+/** The model's provider refused this prompt: about what was asked, where any other failure is about the endpoint. The
+ *  gateway passes a refusal on as an upstream error whose message begins "Refusal". */
+export class RefusalError extends Error {}
+
 /** One completion on a role's current model; returns the assistant text. `session` keeps one conversation's cache warm on
  *  one account; `signal` ends a call its caller stopped waiting for. */
 export async function complete(input: { role: Role; messages: ChatMessage[]; session?: string; maxTokens?: number; signal?: AbortSignal }): Promise<string> {
@@ -73,7 +77,11 @@ export async function complete(input: { role: Role; messages: ChatMessage[]; ses
       lastError = error;
       continue;
     }
-    if (!response.ok) throw new Error(`model endpoint ${gateway}: ${response.status} ${await response.text()}`);
+    if (!response.ok) {
+      const reply = await response.text();
+      const Failure = /"message":\s*"Refusal\b/.test(reply) ? RefusalError : Error;
+      throw new Failure(`model endpoint ${gateway}: ${response.status} ${reply}`);
+    }
     const json = (await response.json()) as { choices: { message: { content: string } }[] };
     return json.choices[0]?.message.content ?? "";
   }

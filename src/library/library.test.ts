@@ -1,7 +1,7 @@
 import { expect, it, vi } from "vitest";
 import { freshDatabase } from "../testdb.js";
 import { capturable, captureCards, moves } from "./capture.js";
-import { parseTriage } from "./cards.js";
+import { parseTriage, triageCards } from "./cards.js";
 
 // a machine with no Chrome: playwright's launch fails as it does there
 vi.mock("playwright-core", () => ({ chromium: { launch: async () => { throw new Error("Chromium distribution 'chrome' is not found at /Applications/Google Chrome.app/Contents/MacOS/Google Chrome\nRun \"npx playwright install chrome\""); } } }));
@@ -70,3 +70,38 @@ it.runIf(!!process.env.TEST_DATABASE_URL)("bug: with no Chrome every capture run
     await pool.end();
   }
 }, 60_000);
+
+it.runIf(!!process.env.TEST_DATABASE_URL)("bug: a bookmark the model refused was asked about again every minute; it is set aside after three refusals, and a failing endpoint sets nothing aside", async () => {
+  const { pool } = await freshDatabase("refusals");
+  const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
+  const answers = { sealed: '{"error":{"message":"Refusal (cyber): safeguards flagged this message.","type":"upstream_error"}}', plain: '{"keep":false,"reason":"nothing to use"}' };
+  let down = true;
+  const asked: string[] = [];
+  vi.stubGlobal("fetch", async (_url: string, init: { body: string }) => {
+    const about = JSON.parse(init.body).messages[1].content.includes("sealed") ? "sealed" : "plain";
+    asked.push(about);
+    if (down) return new Response('{"error":{"message":"upstream connect error","type":"upstream_error"}}', { status: 502 });
+    return about === "sealed" ? new Response(answers.sealed, { status: 502 }) : Response.json({ choices: [{ message: { content: answers.plain } }] });
+  });
+  const setAside = async () => (await pool.query<{ item_id: string }>("SELECT item_id FROM memory.uncarded ORDER BY item_id")).rows.map(row => row.item_id);
+  try {
+    await pool.query(`INSERT INTO memory.items(id,source,kind,at,body,hash,origin) VALUES
+      ('x:sealed','x','post','2026-01-02','a sealed post','one','event'), ('x:plain','x','post','2026-01-01','a plain post','one','event')`);
+    for (let minute = 0; minute < 4; minute++) await expect(triageCards(pool, Date.now() + 5000)).rejects.toThrow("upstream connect error");
+    expect(await setAside()).toEqual([]);
+    down = false;
+    asked.length = 0;
+    await triageCards(pool, Date.now() + 5000);
+    await triageCards(pool, Date.now() + 5000);
+    expect(await setAside()).toEqual(["x:plain", "x:sealed"]);
+    expect(asked.filter(about => about === "sealed")).toHaveLength(3);
+    // a later version of the post is asked about again
+    await pool.query("UPDATE memory.items SET hash = 'two' WHERE id = 'x:sealed'");
+    await triageCards(pool, Date.now() + 5000);
+    expect(asked.filter(about => about === "sealed")).toHaveLength(6);
+  } finally {
+    vi.unstubAllGlobals();
+    errors.mockRestore();
+    await pool.end();
+  }
+});

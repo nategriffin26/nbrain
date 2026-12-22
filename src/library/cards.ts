@@ -12,7 +12,7 @@ import { CARD_KINDS } from "../mcp/contract.js";
 import { search, visibleSql } from "../memory/search.js";
 import { type ItemInput, writeItems } from "../memory/store.js";
 import { chunkBody, sha256 } from "../memory/text.js";
-import { complete, replyJson, roleChoice } from "../models.js";
+import { complete, RefusalError, replyJson, roleChoice } from "../models.js";
 import type { Card, CardKind, FindCards, FoundCards } from "./types.js";
 
 /** What gets carded: bookmarks and saved pages. Research notes and everything else stay record only. */
@@ -21,7 +21,7 @@ export const CARD_SOURCES = ["x", "saved"];
 const PARALLEL = 6;
 /** A bookmark's post and the start of what it links: enough to say what it is. */
 const CLIP_CHARS = 12_000;
-/** Unusable answers before an item is let go as uncarded. */
+/** Unusable answers, the model's refusals among them, before an item is let go as uncarded. */
 const FAILURES = 3;
 const WHAT_CHARS = 300;
 const WHY_CHARS = 400;
@@ -117,7 +117,10 @@ const failures = new Map<string, number>();
 
 async function triageOne(pool: Pool, row: ItemRow, setup: Setup): Promise<void> {
   const saved = row.source === "saved";
-  const { triage, enriched, answer } = await readItem(row, setup);
+  const { triage, enriched, answer } = await readItem(row, setup).catch((error: unknown): Awaited<ReturnType<typeof readItem>> => {
+    if (error instanceof RefusalError) return { answer: error.message };
+    throw error;
+  });
   if (triage === undefined || (saved && enriched === undefined)) {
     const count = (failures.get(row.id) ?? 0) + 1;
     failures.set(row.id, count);
