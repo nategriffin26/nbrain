@@ -3,7 +3,7 @@
 // It needs Postgres; without Ollama search runs without meaning, without Workers AI search has no judge.
 // Never add non-memory tools here.
 //
-// The tools (contract.ts) by layer: search, fetch, changes, sql (the record, verbatim; fetch also opens library cards);
+// The tools (contract.ts) by layer: search, fetch, changes, sql (the record, verbatim; fetch also opens library cards and topics);
 // person; library; save, private (writes); skill_get, skill_save. search and fetch also answer as
 // structuredContent, the shape ChatGPT deep research reads. Skills are also skill:// resources (skills/mcp.ts).
 //
@@ -32,6 +32,7 @@ import { CallerError } from "../errors.js";
 import { captureTools } from "../capture/save.js";
 import { readCard } from "../library/cards.js";
 import { LIBRARY_TOOLS } from "../library/mcp.js";
+import { readTopic, TOPIC_SOURCES } from "../library/topics.js";
 import { ITEM_SOURCES, MCP_TOOLS, WORK_REACH_TOOLS } from "./contract.js";
 import { type Agent, type Call, has, inReach, isContent, type Reach, reachOf, ScopeError, type Tool } from "./types.js";
 import { createAuth, requestCaller } from "./auth.js";
@@ -96,7 +97,7 @@ async function searchScoped(agent: Agent, args: Record<string, unknown>) {
 /** An item's source and mark, to check a token's reach before opening it. */
 const markOf = async (id: string) => (await reader.query<{ source: string; agent: string | null }>("SELECT source, agent FROM memory.items WHERE id = $1", [id])).rows[0];
 
-/** fetch: a card, or an item (or `<item>#<chunk>`), each as {id, title, text, url, metadata} and our extras. */
+/** fetch: a card, a topic, or an item (or `<item>#<chunk>`), each as {id, title, text, url, metadata} and our extras. */
 async function fetchScoped(agent: Agent, id: string, page?: number, privateItems = false) {
   if (privateItems && !has(agent, "life")) throw new ScopeError(`Not in ${agent.name}'s scope: private items need life scope.`);
   const want = id.trim();
@@ -108,6 +109,10 @@ async function fetchScoped(agent: Agent, id: string, page?: number, privateItems
     if (!card || (reach && !inReach(reach, await markOf(card.item_id) ?? { source: card.source, agent: null }))) throw new CallerError(`No card ${agent.name} may open has id ${want}.`);
     const text = [card.what, `Why: ${card.why}`, card.craft ? `Craft: ${card.craft}` : "", card.projects.length ? `Projects: ${card.projects.join(", ")}` : ""].filter(Boolean).join("\n");
     return { ...card, text, metadata: { kind: card.kind, source: card.source, item: card.item_id } };
+  }
+  if (want === "topics" || want.startsWith("topic:")) {
+    if (reach && !TOPIC_SOURCES.every(source => reach.sources.includes(source))) throw new ScopeError(`Not in ${agent.name}'s scope: topics hold bookmarks.`);
+    return { ...await readTopic(reader, want, page), metadata: { kind: "topic" } };
   }
   if (reach) {
     const itemId = want.replace(/#\d+$/, "");

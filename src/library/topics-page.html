@@ -1,0 +1,211 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" media="(prefers-color-scheme: light)" content="#ffffff">
+<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#000000">
+<meta name="referrer" content="no-referrer">
+<title>Bookmarks</title>
+<style>
+:root {
+  --ground: #fff; --side: #f6f6f7; --ink: #111113; --quiet: #6d6d73; --line: rgb(0 0 0 / .1); --press: rgb(0 0 0 / .05);
+  --accent: #c02a14; --chosen: rgb(192 42 20 / .1); --edge: rgb(0 0 0 / .1); --gutter: 24px;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --ground: #000; --side: #121214; --ink: #f4f4f5; --quiet: #98989f; --line: rgb(255 255 255 / .14); --press: rgb(255 255 255 / .08);
+    --accent: #ff6b52; --chosen: rgb(255 107 82 / .17); --edge: rgb(255 255 255 / .12);
+  }
+}
+* { box-sizing: border-box; margin: 0; -webkit-tap-highlight-color: transparent; }
+html { background: var(--ground); -webkit-text-size-adjust: 100%; }
+body { color: var(--ink); font: 17px/1.35 -apple-system, BlinkMacSystemFont, system-ui, sans-serif; -webkit-font-smoothing: antialiased; }
+a { color: inherit; text-decoration: none; touch-action: manipulation; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; border-radius: 10px; }
+h1 { font-size: 34px; line-height: 1.12; font-weight: 700; letter-spacing: -.022em; text-wrap: balance; }
+
+nav { padding: max(28px, env(safe-area-inset-top)) 12px max(40px, env(safe-area-inset-bottom)); }
+nav h1 { padding: 0 12px 14px; }
+nav h2 { padding: 26px 12px 6px; font-size: 15px; font-weight: 400; color: var(--quiet); }
+nav a { display: flex; align-items: center; min-height: 54px; padding: 6px 12px; border-radius: 10px; font-size: 21px; letter-spacing: -.012em; font-weight: 500; }
+nav a span { view-transition-class: name; }
+nav a.fresh::after { content: ""; flex: none; width: 8px; height: 8px; margin-left: 9px; border-radius: 50%; background: var(--accent); }
+nav a.last { margin-top: 26px; }
+nav img { flex: none; width: 40px; height: 40px; margin-left: auto; object-fit: cover; border-radius: 9px; outline: 1px solid var(--edge); outline-offset: -1px; background: var(--press); }
+
+header { padding: 6px var(--gutter) 14px; display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 12px; }
+header p { font-size: 21px; color: var(--quiet); font-variant-numeric: tabular-nums; }
+.bar { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; height: calc(52px + env(safe-area-inset-top)); padding: env(safe-area-inset-top) 10px 0; background: var(--ground); }
+.bar a { display: grid; place-items: center; width: 44px; height: 44px; color: var(--accent); }
+.bar svg { width: 13px; height: 22px; }
+.bar b { font-weight: 600; opacity: 0; transform: translateY(4px); transition: opacity .18s ease-out, transform .18s ease-out; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.under .bar b { opacity: 1; transform: none; }
+.under .bar { box-shadow: 0 .5px 0 var(--line); }
+
+main ol { list-style: none; padding: 0 0 max(48px, env(safe-area-inset-bottom)); }
+main h2 { padding: 26px var(--gutter) 4px; font-size: 21px; font-weight: 650; letter-spacing: -.015em; }
+main h2:first-child { padding-top: 0; }
+li a { display: grid; grid-template-columns: 1fr auto; gap: 0 16px; padding: 16px var(--gutter); position: relative; }
+li a::after { content: ""; position: absolute; inset: auto var(--gutter) 0; height: .5px; background: var(--line); }
+li p { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; overflow: hidden; overflow-wrap: anywhere; text-wrap: pretty; }
+li small { display: block; margin-top: 6px; font-size: 14px; color: var(--quiet); }
+li img { width: 104px; height: 104px; object-fit: cover; border-radius: 10px; outline: 1px solid var(--edge); outline-offset: -1px; background: var(--press); }
+.failed { padding: 8px var(--gutter); color: var(--quiet); }
+.failed button { display: block; margin-top: 10px; min-height: 44px; padding: 0; border: 0; background: none; color: var(--accent); font: inherit; font-weight: 600; }
+
+nav a, li a { transition: background-color .15s ease-out; }
+nav a:active, li a:active { background: var(--press); transition-duration: 0s; }
+@media (hover: hover) { nav a:hover, li a:hover { background: var(--press); } nav a[aria-current]:hover { background: var(--chosen); } a { cursor: default; } }
+
+@media (max-width: 599px) {
+  body:not(.open) main, body.open nav { display: none; }
+}
+@media (min-width: 600px) {
+  body { display: grid; grid-template-columns: 236px minmax(0, 1fr); }
+  nav { position: sticky; top: 0; height: 100dvh; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: none; background: var(--side); padding-inline: 8px; }
+  nav img { display: none; }
+  nav h1 { font-size: 22px; padding-bottom: 8px; }
+  nav h2 { padding-top: 20px; font-size: 13px; }
+  nav a { min-height: 38px; padding-block: 4px; font-size: 16px; font-weight: 400; letter-spacing: -.005em; }
+  nav a[aria-current] { background: var(--chosen); color: var(--accent); font-weight: 600; }
+  .bar { display: none; }
+  header { padding-top: max(28px, env(safe-area-inset-top)); }
+}
+@media (min-width: 1000px) {
+  body { grid-template-columns: 280px minmax(0, 720px); }
+  main { --gutter: 48px; }
+  nav { padding-inline: 14px; }
+}
+
+::view-transition-group(*) { animation-duration: .34s; animation-timing-function: cubic-bezier(.32, .72, 0, 1); }
+::view-transition-old(root), ::view-transition-new(root) { animation-duration: .2s; }
+@media (prefers-reduced-motion: reduce) { ::view-transition-group(*), ::view-transition-old(*), ::view-transition-new(*) { animation: none; } .bar b { transition: none; } }
+</style>
+</head>
+<body>
+<nav aria-label="Topics"></nav>
+<main>
+  <div class="bar"><a href="#" aria-label="Topics"><svg viewBox="0 0 13 22" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M11 2 2 11l9 9"/></svg></a><b></b></div>
+  <header><h1></h1><p></p></header>
+  <ol></ol>
+</main>
+<script id="data" type="application/json">__TOPICS__</script>
+<script type="module">
+const { topics, none } = JSON.parse(document.getElementById("data").textContent);
+const $ = (selector, root = document) => root.querySelector(selector);
+const make = (tag, props = {}, ...children) => { const node = Object.assign(document.createElement(tag), props); node.append(...children); return node; };
+const nav = $("nav"), main = $("main"), list = $("ol"), split = matchMedia("(min-width: 600px)");
+
+// what each place shows, by the address after "#"; the list itself is "" on a narrow screen, where Latest is "latest"
+const LATEST = { id: "latest", name: "Latest", from: "saves/latest" };
+const places = new Map([LATEST, ...topics.map(topic => ({ ...topic, from: `saves/topic/${encodeURIComponent(topic.id)}` })), { id: "none", name: "No topic", count: none, from: "saves/none" }].map(place => [place.id, place]));
+const names = new Map(topics.map(topic => [topic.id, topic.name]));
+
+// a topic with bookmarks filed since it was last open has a dot; on the first visit nothing is new
+const seen = JSON.parse(localStorage.getItem("seen") ?? "null") ?? { "": new Date().toISOString() };
+const fresh = topic => topic.latest !== null && topic.latest > (seen[topic.id] ?? seen[""]);
+const mark = id => { seen[id] = new Date().toISOString(); localStorage.setItem("seen", JSON.stringify(seen)); $(`a[href="#${CSS.escape(id)}"]`, nav)?.classList.remove("fresh"); };
+localStorage.setItem("seen", JSON.stringify(seen));
+
+// alt text would repeat the name beside it; a hidden picture (the wide layout) is lazy, so it is never fetched
+const picture = (url, size, kind) => { const image = make("img", { alt: "", loading: "lazy", decoding: "async", width: size, height: size, src: `${url}?name=${kind}` }); image.onerror = () => image.remove(); return image; };
+const link = (place, className = "") => make("a", { href: `#${place.id}`, className }, make("span", { textContent: place.name }), ...(place.picture ? [picture(place.picture, 40, "thumb")] : []));
+nav.append(make("h1", { textContent: "Bookmarks" }), link(LATEST));
+for (const area of new Set(topics.map(topic => topic.area)))
+  nav.append(make("h2", { textContent: area }), ...topics.filter(topic => topic.area === area && topic.count > 0).map(topic => link(topic, fresh(topic) ? "fresh" : "")));
+if (none > 0) nav.append(link(places.get("none"), "last"));
+
+const dayOf = at => new Date(new Date(at).toDateString());
+const thisYear = new Date().getFullYear();
+function dayName(date) {
+  const ago = Math.round((dayOf(Date.now()) - date) / 864e5);
+  if (ago < 1) return "Today";
+  if (ago === 1) return "Yesterday";
+  return date.toLocaleDateString("en-US", ago < 7 ? { weekday: "long" } : { month: "long", day: "numeric", ...(date.getFullYear() === thisYear ? {} : { year: "numeric" }) });
+}
+const shortDate = at => { const date = new Date(at); return date.toLocaleDateString("en-US", { month: "short", day: "numeric", ...(date.getFullYear() === thisYear ? {} : { year: "numeric" }) }); };
+
+// a phone opens the X app over this page, where a new tab would be left behind empty
+const tabs = matchMedia("(hover: hover)").matches ? "_blank" : "";
+
+function row(save, place) {
+  const by = save.author ? `@${save.author}` : "";
+  const quiet = place === LATEST ? [save.topics.map(id => names.get(id)).filter(Boolean).join(", "), by] : [by, shortDate(save.at)];
+  const words = make("div", {}, make("p", { textContent: save.text }), make("small", { textContent: quiet.filter(Boolean).join(" · ") }));
+  const anchor = make("a", { href: save.url, target: tabs, rel: "noopener" }, words);
+  if (save.picture) anchor.append(picture(save.picture, 104, "small"));
+  return make("li", {}, anchor);
+}
+
+function fill(place, saves) {
+  let day;
+  list.replaceChildren(...saves.flatMap(save => {
+    const item = row(save, place), at = dayOf(save.at);
+    if (place !== LATEST || +at === day) return [item];
+    day = +at;
+    return [make("h2", { textContent: dayName(at) }), item];
+  }));
+}
+
+const load = place => fetch(place.from).then(reply => { if (!reply.ok) throw new Error(reply.status); return reply.json(); });
+
+// each view keeps its own place: the browser would put one back at the other's
+history.scrollRestoration = "manual";
+let shown, navScroll = 0;
+async function show(animate) {
+  const id = decodeURIComponent(location.hash.slice(1));
+  const place = places.get(id) ?? (split.matches ? LATEST : undefined);
+  if (place === shown) return;
+  const from = shown;
+  shown = place;
+  const wait = place && load(place);
+  wait?.catch(() => {});
+  const failed = () => {
+    const again = make("button", { textContent: "Try again", onclick: () => { shown = undefined; show(false); } });
+    list.replaceChildren(make("li", { className: "failed" }, "The Mac did not answer.", again));
+  };
+  const draw = async () => {
+    if (!from) navScroll = scrollY;
+    // a quick answer is drawn with the title; a slow one fills in under it
+    const saves = place && await Promise.race([wait.catch(() => null), new Promise(done => setTimeout(done, 250))]);
+    if (shown !== place) return;
+    document.body.classList.toggle("open", !!place);
+    document.title = place ? place.name : "Bookmarks";
+    for (const each of nav.querySelectorAll("a")) each.hash.slice(1) === place?.id ? each.setAttribute("aria-current", "page") : each.removeAttribute("aria-current");
+    if (!place) { scrollTo(0, navScroll); return; }
+    $("h1", main).textContent = $(".bar b").textContent = place.name;
+    $("header p").textContent = place.count ?? "";
+    if (saves) fill(place, saves);
+    else {
+      list.replaceChildren();
+      if (saves === null) failed(); else wait.then(late => { if (shown === place) fill(place, late); }, () => { if (shown === place) failed(); });
+    }
+    scrollTo(0, 0);
+    wait.then(() => mark(place.id), () => {});
+  };
+  // on a narrow screen the name in the list becomes the title, and goes back
+  const name = place ?? from, label = name && !split.matches && $(`a[href="#${CSS.escape(name.id)}"] span`, nav), title = $("h1", main);
+  if (!animate || !label || !document.startViewTransition || matchMedia("(prefers-reduced-motion: reduce)").matches) return draw();
+  const [leaving, arriving] = place ? [label, title] : [title, label];
+  leaving.style.viewTransitionName = "topic";
+  const moving = document.startViewTransition(async () => { await draw(); leaving.style.viewTransitionName = ""; arriving.style.viewTransitionName = "topic"; });
+  moving.finished.finally(() => { arriving.style.viewTransitionName = ""; });
+}
+
+// a swipe back is already animated by the browser
+let swiped = false;
+addEventListener("popstate", event => { swiped = event.hasUAVisualTransition === true; });
+addEventListener("hashchange", () => { show(!swiped); swiped = false; });
+split.addEventListener("change", () => { shown = null; show(false); });
+$(".bar a").addEventListener("click", event => { if (history.state?.fromList) { event.preventDefault(); history.back(); } });
+nav.addEventListener("click", event => { if (event.target.closest("a") && !split.matches) setTimeout(() => history.replaceState({ fromList: true }, "")); });
+new IntersectionObserver(([entry]) => main.classList.toggle("under", !entry.isIntersecting), { rootMargin: "-52px 0px 0px" }).observe($("header h1"));
+// left open for hours, the list is out of date: read it again on return
+const opened = Date.now();
+document.addEventListener("visibilitychange", () => { if (!document.hidden && Date.now() - opened > 36e5) location.reload(); });
+show(false);
+</script>
+</body>
+</html>

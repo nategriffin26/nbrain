@@ -17,6 +17,8 @@ export interface Card {
   why: string;
   craft?: string;
   projects: string[];
+  /** The topics its bookmark is filed under, as fetch opens them (topic:<id>). */
+  topics?: string[];
   /** The thing itself (a tool's site, the page a post points at), else the item's own url. */
   url?: string;
   /** Paths under $BRAIN_HOME. */

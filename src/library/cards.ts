@@ -206,14 +206,14 @@ export async function triageCards(pool: Pool, deadline: number): Promise<number>
   return read;
 }
 
-interface CardRow { id: string; item_id: string; kind: CardKind; title: string; source: string; what: string; why: string; craft: string | null; projects: string[]; url: string | null; capture: { screenshot?: string; recording?: string }; at: Date }
+interface CardRow { id: string; item_id: string; kind: CardKind; title: string; source: string; what: string; why: string; craft: string | null; projects: string[]; topics: string[] | null; url: string | null; capture: { screenshot?: string; recording?: string }; at: Date }
 
-const CARD_SELECT = `SELECT c.id, c.item_id, c.kind, i.title, i.source, c.what, c.why, c.craft, c.projects, coalesce(c.url, i.url) AS url, c.capture, c.at
-  FROM memory.cards c JOIN memory.items i ON i.id = c.item_id`;
+const CARD_SELECT = `SELECT c.id, c.item_id, c.kind, i.title, i.source, c.what, c.why, c.craft, c.projects, f.topics, coalesce(c.url, i.url) AS url, c.capture, c.at
+  FROM memory.cards c JOIN memory.items i ON i.id = c.item_id LEFT JOIN memory.filings f ON f.item_id = c.item_id`;
 
 const cardOf = (row: CardRow): Omit<Card, "strength"> => ({
   id: row.id, item_id: row.item_id, kind: row.kind, title: row.title, source: row.source, what: row.what, why: row.why, ...(row.craft ? { craft: row.craft } : {}),
-  projects: row.projects, ...(row.url ? { url: row.url } : {}),
+  projects: row.projects, ...(row.topics?.length ? { topics: row.topics.map(id => `topic:${id}`) } : {}), ...(row.url ? { url: row.url } : {}),
   ...(row.capture.screenshot ? { screenshot: row.capture.screenshot } : {}), ...(row.capture.recording ? { recording: row.capture.recording } : {}), at: row.at.toISOString(),
 });
 

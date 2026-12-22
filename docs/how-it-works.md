@@ -120,6 +120,14 @@ Each reference card whose link is a web page gets captures under `$BRAIN_HOME/ca
 
 `library` finds cards for a plain description ("drag and drop for React", "dense dashboard tables"), each strong or weak as search judged it. With no strong card it also returns up to five strong raw matches among bookmarks and saves that have no card, as `uncarded`. The Sunday message's library part counts the cards the week added and lists up to five of them, newest first.
 
+### Topics
+
+Every X bookmark is filed under the owner's topics (`library/topics.ts`), the named interests it is really about: one to three, best fit first, or none when it fits nowhere. The `topics` model reads the post, what it quotes and the start of what it links. When its safety filter refuses a post, the post takes the topic most of its five nearest neighbours are in.
+
+Topics stay put. A bookmark is filed once, and opening a topic only adds it to the bookmarks that belong there; none of their other topics change. After every 100 new bookmarks the model rereads the ones that fit nowhere and the latest ones, and opens a topic when at least 12 bookmarks share an interest that has none. A brain with no topics gets its first ones from `nbrain topics add`.
+
+The topics page (`library/topics-page.ts`) lists the topics and the bookmarks in each, with the picture from the post. Agents get the same through `fetch`: `topics` lists them and `topic:<id>` opens one; each library card names its topics.
+
 ## The Sunday message
 
 Once a week, at the first tick from 09:00 on Sunday, ingest sends a message through `BRAIN_NOTIFY`, a command that gets the text on stdin (a mail command, a push service's CLI, or the assistant's own channel, which is asked to pass it on word for word). Without `BRAIN_NOTIFY`, the message goes to ingest's log instead and the week counts as done. It has two parts:
@@ -136,6 +144,8 @@ Once a week, at the first tick from 09:00 on Sunday, ingest sends a message thro
 | `memory_events` | every minute | Events to items and chunks, with embeddings |
 | `memory_records` | every minute | Records out of new mail and texts; calendar events as appointments |
 | `library_triage` | every minute | A card or a skip for each new bookmark and save; summary, tags and chunk context for saves |
+| `library_topics` | every minute | Topics for each new bookmark; after every 100, a look for a new topic |
+| `library_pictures` | every minute | The picture the topics page shows for each new bookmark |
 | `library_capture` | every 5 minutes | Screenshot and recording for reference cards |
 | `weekly` | Sunday from 09:00 | The Sunday message |
 | `memory_skills` | every minute | Skills and styles into search |
@@ -163,7 +173,7 @@ Every caller is a token: an agent name and its scopes. A tool is offered to a to
 Privacy and safety:
 
 - **Local.** Postgres, the context repo and embeddings run on your machine. The server listens on 127.0.0.1; anything remote comes through a proxy you set up ([connect](connect.md#remote-access)).
-- **What leaves.** Brain content leaves only in model calls: to Workers AI (each search's query and its first 30 hits, to judge) and to `LLM_URLS` (records, library triage, image descriptions); and in the Sunday message through `BRAIN_NOTIFY`. Other outbound requests fetch what you asked to keep: a saved URL, X bookmarks and their links, YouTube transcripts, the pages of reference cards.
+- **What leaves.** Brain content leaves only in model calls: to Workers AI (each search's query and its first 30 hits, to judge) and to `LLM_URLS` (records, library triage, bookmark topics, image descriptions); and in the Sunday message through `BRAIN_NOTIFY`. Other outbound requests fetch what you asked to keep: a saved URL, X bookmarks and their links, YouTube transcripts, the pages of reference cards.
 - **Private.** `private` marks an item or its whole thread. Search, `fetch`, `changes`, the library and its captures leave it out; only a life-scope `search` or `fetch` with `private: true` opens it. It stays in the record, and `sql` still reads it.
   Session private marks also hide the corresponding owner turns from ordinary reads. Marking one omp item private hides its prompt and the response up to the next prompt in session listings, searches and fetches. Session catalog and part tables enforce session private marks for SQL readers. Private sessions have no read override.
 - **Least privilege.** The server never gets the Postgres superuser. It reads as `memory_ro`, which can only `SELECT` schema `memory`, and writes as `memory_writer`, which can only insert saves and mark and unmark private.

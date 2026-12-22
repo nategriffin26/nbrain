@@ -49,7 +49,7 @@ async function pool<T>(items: readonly T[], size: number, work: (item: T) => Pro
 type Fx = { json: Record<string, unknown> } | { gone: true } | { error: string };
 
 /** One FxTwitter call; transient failures (rate limit, 5xx, network) are retried, a 404 is the post being gone. */
-async function fx(deps: HydrateDeps, path: string): Promise<Fx> {
+export async function fx(deps: Pick<HydrateDeps, "fetch">, path: string): Promise<Fx> {
   let error = "";
   for (let attempt = 0; attempt < 3; attempt++) {
     if (attempt > 0) await sleep(1500 * attempt);

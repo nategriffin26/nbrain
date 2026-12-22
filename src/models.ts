@@ -1,4 +1,4 @@
-// The brain's model calls (records extraction, library cards and capture enrichment, image descriptions) go to an
+// The brain's model calls (records extraction, library cards and capture enrichment, bookmark topics, image descriptions) go to an
 // OpenAI-compatible chat endpoint: LLM_URLS, tried in order (the next when one can't be reached), with the key in
 // LLM_API_KEY or the file LLM_API_KEY_FILE. Each call names its role; the role's model and thinking come from
 // brain.model_roles when a row exists, else MODEL_<ROLE> ("model" or "model@thinking"), else the seed. memory-mcp never
@@ -15,6 +15,7 @@ export const ROLE_SEEDS = {
   // library cards and saved-page enrichment: Haiku skipped 901 of 2,590 bookmarks, so new cards are written on Sonnet
   cards: { model: "anthropic/claude-sonnet-5-5", thinking: "off" },
   extraction: { model: "anthropic/claude-haiku-5-5", thinking: "off" },
+  topics: { model: "anthropic/claude-sonnet-5-6", thinking: "off" },
 } satisfies Record<string, { model: string; thinking: Thinking }>;
 export type Role = keyof typeof ROLE_SEEDS;
 type Choice = { model: string; thinking: Thinking };

@@ -15,6 +15,8 @@ import { pollX } from "./connectors/x.js";
 import { ingestLock } from "./events/store.js";
 import { captureCards } from "./library/capture.js";
 import { triageCards } from "./library/cards.js";
+import { findPictures } from "./library/pictures.js";
+import { fileBookmarks } from "./library/topics.js";
 import { indexEvents } from "./memory/events.js";
 import { indexPages } from "./memory/pages.js";
 import { extractRecords, prepareReader } from "./memory/records.js";
@@ -59,6 +61,9 @@ LOOPS.push(
   // a library card for each new bookmark and save (one model call each), then a screenshot for each design reference
   { name: "library_triage", every: MINUTE, run: () => triageCards(pool, Date.now() + 4 * MINUTE) },
   { name: "library_capture", every: 5 * MINUTE, run: () => captureCards(pool, Date.now() + 4 * MINUTE) },
+  // each new bookmark filed under the owner's topics, and its picture found for the topics page
+  { name: "library_topics", every: MINUTE, run: () => fileBookmarks(pool, Date.now() + 4 * MINUTE) },
+  { name: "library_pictures", every: MINUTE, run: () => findPictures(pool, Date.now() + 4 * MINUTE) },
   // skills and styles saved in the context repo (or edited by hand), searchable within a minute
   { name: "memory_skills", every: MINUTE, run: () => indexSkills(pool) },
   // agents' own pages (AGENT_PAGES): a page rewritten or deleted is searchable as it now stands within a minute

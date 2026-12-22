@@ -34,9 +34,14 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/dev.brain.ingest.plist
 |---|---|---|
 | `dev.brain.memory-mcp` | The MCP server, kept alive | `memory-mcp.out.log` |
 | `dev.brain.ingest` | Connectors and upkeep loops, kept alive | `brain-ingest.log` |
+| `dev.brain.topics-page` | The topics page on `127.0.0.1:$TOPICS_PAGE_PORT`, kept alive | `topics-page.log` |
 | `dev.brain.backup` | `bin/backup.sh` every 6 hours | `backup.log` |
 
 `bin/restart-memory-mcp.sh` restarts the launchd server without dropping a request.
+
+After an update that adds tables, restart ingest first: it creates them and lets the server's role read them.
+
+The topics page has no sign-in, so serve it only on a private network, for example `tailscale serve --bg --set-path /bookmarks http://127.0.0.1:8831`. Never publish it with Funnel.
 
 ## Models
 
@@ -102,6 +107,7 @@ All in `$BRAIN_HOME/env`; [`env.example`](../env.example) has each one with a co
 | `ASSISTANT_MEMORY` | | The assistant's own memory file; the server's instructions tell agents to read it at the start of a task |
 | `YTDLP_BIN`, `XURL_BIN` | `yt-dlp`, `xurl` | Reader binaries |
 | `PAGE_READER` | | The rendering page reader |
+| `TOPICS_PAGE_PORT` | `8831` | The topics page |
 | `EVAL_QUESTIONS` | `$BRAIN_HOME/eval/memory-v2.json` | Default question file for `nbrain eval` |
 | `RESTIC_REPOSITORY`, `RESTIC_PASSWORD_FILE` | `$BRAIN_HOME/restic-password` | Backups |
 | `BACKUP_PATHS`, `BACKUP_HOST` | | More paths to back up; the snapshot's host name |
@@ -124,6 +130,7 @@ Put `bin/` on your `PATH` to type `nbrain`. `nbrain help` lists them:
 | `save <url \| ->` | Saves a URL, or text from stdin, with `--why`, `--title`, `--project`; `--as research` keeps a research write-up |
 | `search <query>` | Searches, with `--source` and `--limit` |
 | `skill list \| show \| check` | Skills and styles |
+| `topics [add \| rename \| drop]` | Lists the topics bookmarks are filed under, or changes one |
 | `weekly [--send]` | Prints this week's Sunday message, or sends it |
 | `omp` | Reads new omp sessions now |
 | `session-ingest [--rebuild]` | Archives and indexes new or changed sessions. Run once on upgrade to correct older worker launches. The event indexer refreshes those turns without changing their dates or the archive. `--rebuild` also projects again, from their archives, the stored sessions with a work part naming Apple Notes or Monarch or text holding a bot token or a secret command flag, so they take the current scope and redaction rules; run it once on upgrade. |

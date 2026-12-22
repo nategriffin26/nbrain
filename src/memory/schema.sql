@@ -51,7 +51,7 @@ create table if not exists brain.cursors (
 	updated_at timestamptz not null default now()
 );
 
--- The model and thinking level of a role (reading, cards, extraction); a role without a row uses the seed in models.ts.
+-- The model and thinking level of a role (reading, cards, extraction, topics); a role without a row uses the seed in models.ts.
 create table if not exists brain.model_roles (
 	role text primary key,
 	model text,
@@ -296,6 +296,35 @@ create index if not exists cards_by_kind on memory.cards (kind);
 create table if not exists memory.uncarded (
 	item_id text primary key references memory.items(id) on delete cascade,
 	hash text not null,
+	at timestamptz not null default now()
+);
+
+-- The owner's interests, which their X bookmarks are filed under (library/topics.ts). area groups topics on the page; place
+-- is the order they were opened in, so a new one goes last; about says what belongs, and the model files by it. An id
+-- never changes, so a topic can be renamed.
+create table if not exists memory.topics (
+	id text primary key,
+	place serial,
+	name text not null,
+	area text not null,
+	about text not null,
+	created_at timestamptz not null default now()
+);
+-- One row per bookmark read: the ids of its topics, best fit first; none when it fits nowhere. A row is only ever added to,
+-- when a topic opens. looked: whether a look for new interests has counted it.
+create table if not exists memory.filings (
+	item_id text primary key references memory.items(id) on delete cascade,
+	topics text[] not null,
+	model text not null,
+	looked boolean not null default false,
+	at timestamptz not null default now()
+);
+create index if not exists filings_by_topic on memory.filings using gin (topics);
+-- The picture the topics page shows beside a bookmark (library/pictures.ts): the post's first image, or a frame of its
+-- video, on X's image host. url is null when the post has none or is gone.
+create table if not exists memory.pictures (
+	item_id text primary key references memory.items(id) on delete cascade,
+	url text,
 	at timestamptz not null default now()
 );
 

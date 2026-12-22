@@ -82,7 +82,7 @@ export const MCP_TOOLS = {
   },
   fetch: {
     description:
-      `Pass the search result's chunk as id to open its quote. For the whole document, use its id with page (zero-based). Open a full session (session:<id>) or the selected entry (session:<id>#<entry>); or a library card (card:…). Sessions render prompts and answers in full, tool calls on one line and tool results' first line, in 8 KB pages. A selected tool result expands to its indexed 2 KB. Private sessions cannot be opened.`,
+      `Pass the search result's chunk as id to open its quote. For the whole document, use its id with page (zero-based). Open a full session (session:<id>) or the selected entry (session:<id>#<entry>); or a library card (card:…). ${OS} bookmarks are filed by topic: topics lists them, topic:<id> opens one. Sessions render prompts and answers in full, tool calls on one line and tool results' first line, in 8 KB pages. A selected tool result expands to its indexed 2 KB. Private sessions cannot be opened.`,
     input: z.object({ id: z.string(), page: z.number().optional(), private: z.boolean().optional().describe(`Open something ${O} marked private; only when ${OWNER.they} asks about it`) }),
   },
   citations: {
