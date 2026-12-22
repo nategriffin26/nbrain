@@ -156,8 +156,8 @@ function fill(place, saves) {
 
 const load = place => fetch(place.from).then(reply => { if (!reply.ok) throw new Error(reply.status); return reply.json(); });
 
-// each view keeps its own place: the browser would put one back at the other's
-history.scrollRestoration = "manual";
+// each view keeps its own place: the browser would put one back at the other's. Safari holds this per history entry.
+const keepPlace = () => { history.scrollRestoration = "manual"; };
 let shown, navScroll = 0;
 async function show(animate) {
   const id = decodeURIComponent(location.hash.slice(1));
@@ -202,7 +202,7 @@ async function show(animate) {
 // a swipe back is already animated by the browser
 let swiped = false;
 addEventListener("popstate", event => { swiped = event.hasUAVisualTransition === true; });
-addEventListener("hashchange", () => { show(!swiped); swiped = false; });
+addEventListener("hashchange", () => { keepPlace(); show(!swiped); swiped = false; });
 split.addEventListener("change", () => { shown = null; show(false); });
 $(".bar a").addEventListener("click", event => { if (history.state?.fromList) { event.preventDefault(); history.back(); } });
 nav.addEventListener("click", event => { if (event.target.closest("a") && !split.matches) setTimeout(() => history.replaceState({ fromList: true }, "")); });
@@ -210,6 +210,7 @@ new IntersectionObserver(([entry]) => main.classList.toggle("under", !entry.isIn
 // left open for hours, the list is out of date: read it again on return
 const opened = Date.now();
 document.addEventListener("visibilitychange", () => { if (!document.hidden && Date.now() - opened > 36e5) location.reload(); });
+keepPlace();
 show(false);
 </script>
 </body>
