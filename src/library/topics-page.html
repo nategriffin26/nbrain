@@ -59,6 +59,8 @@ nav a, li a { transition: background-color .15s ease-out; }
 nav a:active, li a:active { background: var(--press); transition-duration: 0s; }
 @media (hover: hover) { nav a:hover, li a:hover { background: var(--press); } nav a[aria-current]:hover { background: var(--chosen); } a { cursor: default; } }
 
+/* Safari on the folded phone gives the page less than the screen: its controls stand beside it */
+@media (max-width: 420px) { li a { column-gap: 14px; } li img { width: 88px; height: 88px; } }
 @media (max-width: 599px) {
   body:not(.open) main, body.open nav { display: none; }
 }
