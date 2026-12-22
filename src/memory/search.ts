@@ -102,17 +102,15 @@ export function visibleSql(alias: string, privateItems = false, unseen?: (set: k
   const from = (set: keyof Unseen, call: string) => unseen ? `SELECT unnest(${unseen(set)}::text[])` : `SELECT ${call}`;
   const allowed = `${alias}.id NOT IN (${from("restricted", "memory.restricted_items()")})`;
   if (privateItems) return allowed;
-  return `${allowed} AND ${alias}.id NOT IN (${from("hidden", "memory.hidden_sources()")})
-    AND NOT EXISTS (SELECT 1 FROM memory.private v WHERE v.target = 'thread:' || ${alias}.source || ':' || ${alias}.thread OR v.target = 'session:' || CASE WHEN ${alias}.source = 'chat' THEN 'dr:' ELSE '' END || ${alias}.thread)`;
+  return `${allowed} AND ${alias}.id NOT IN (${from("hidden", "memory.hidden_sources()")})`;
 }
 
 /** visibleSql's id sets: memory.restricted_items() and memory.hidden_sources(). */
 interface Unseen { restricted: (string | null)[]; hidden: (string | null)[] }
 
-/** visibleSql's id sets, read once for one search (hidden only when private items stay out). Each call costs ~0.1 s in
- *  every statement that makes it (memory.hidden_session_ids, live), and memory-mcp's reader also pays
- *  restricted_items() in the row policy of every table it reads. The search keeps the same NOT IN subqueries over them,
- *  so the planner sees the same shapes and estimates and picks the same plans. */
+/** visibleSql's id sets (hidden only when private items stay out), which `search` reads before it ranks and again when it
+ *  is done. The search keeps the same NOT IN subqueries over them, so the planner sees the same shapes and estimates and
+ *  picks the same plans. */
 async function unseenIds(pool: Pool, privateItems = false): Promise<Unseen> {
   const { rows: [sets] } = await pool.query<Unseen>(`SELECT ARRAY(SELECT memory.restricted_items()) AS restricted,
     ${privateItems ? "'{}'::text[]" : "ARRAY(SELECT memory.hidden_sources())"} AS hidden`);
@@ -197,7 +195,7 @@ function eligibleSql(alias: string, input: SearchInput, includeCodes: boolean, s
 
 /** A record that may date an item: current (not replaced or retracted by a correction) and not itself marked private.
  *  Search and `excludedBy` read record dates only through this. A record hidden because its source is dates only
- *  hidden items, which search leaves out anyway, so the marks are the one thing to check (hidden_sources costs ~0.1 s). */
+ *  hidden items, which search leaves out anyway, so the marks are the one thing to check. */
 function datingRecord(alias: string, privateItems = false): string {
   return `${alias}.superseded_by IS NULL${privateItems ? "" : ` AND ${alias}.id NOT IN (SELECT v.target FROM memory.private v)`}`;
 }
@@ -435,11 +433,26 @@ async function evidence(pool: Pool, rows: HitRow[], also: string[], input: Searc
   return [talk, new Map(bodies.rows.map(row => [row.id, row.body]))];
 }
 
+/** A mark can land between the statements of a search, in text it has already read. So search sees what is hidden again
+ *  before it sends its hits to the judge and after its last read, and starts over when anything new is: neither the judge
+ *  nor the caller gets what was marked before those checks. */
+export async function search(pool: Pool, input: SearchInput, now = new Date()): Promise<SearchResult> {
+  for (let unseen = await unseenIds(pool, input.private); ;) {
+    const known = new Set([...unseen.restricted, ...unseen.hidden]);
+    const moreHidden = async () => {
+      unseen = await unseenIds(pool, input.private);
+      return [...unseen.restricted, ...unseen.hidden].some(id => !known.has(id));
+    };
+    const result = await searchOnce(pool, input, unseen, moreHidden, now);
+    if (result && !await moreHidden()) return result;
+  }
+}
+
 /** With `outside` and any of the caller's filters (person, source, from/to), search also ranks the eligible items
  *  without them, on the same query embedding and with no judge, and reports up to OUTSIDE of that pass's first `limit`
  *  hits the filters left out as `outside_filters`. On the owner's traced searches, dropping the filters found 8 answers
- *  they had hidden and lost 8 others, so both are kept. */
-export async function search(pool: Pool, input: SearchInput, now = new Date()): Promise<SearchResult> {
+ *  they had hidden and lost 8 others, so both are kept. Undefined when `moreHidden` stopped it before the judge. */
+async function searchOnce(pool: Pool, input: SearchInput, unseen: Unseen, moreHidden: () => Promise<boolean>, now: Date): Promise<SearchResult | undefined> {
   const started = Date.now();
   if (input.exact && !input.query.trim()) return { results: [], nothing_strong: true, ms: Date.now() - started, channels: { exact: 0 }, ...(input.trace ? { trace: { channels: {}, fused: [], shown: [] } } : {}) };
   const limit = Math.min(30, Math.max(1, Math.round(input.limit ?? 10)));
@@ -447,9 +460,8 @@ export async function search(pool: Pool, input: SearchInput, now = new Date()): 
   const from = input.from ? bound(input.from, false) : undefined;
   const to = input.to ? bound(input.to, true) : undefined;
   const date = input.exact ? undefined : dateMention(input.query, now);
-  const [person, unseen, windowed, dated] = await Promise.all([
+  const [person, windowed, dated] = await Promise.all([
     input.person?.trim() ? resolvePerson(pool, input.person) : undefined,
-    unseenIds(pool, input.private),
     from || to ? windowDated(pool, [[from, to]], input.private) : [],
     // a bill due or an appointment in the days the query names is dated in them, as from/to read it
     date ? windowDated(pool, date.ranges, input.private).then(ids => new Set(ids)) : new Set<string>(),
@@ -606,7 +618,9 @@ export async function search(pool: Pool, input: SearchInput, now = new Date()): 
     const rows = [...details.values()];
     const [talk, body] = await evidence(pool, rows, rows.flatMap(row => best.get(row.item_id)?.record ?? []), input, shows);
     const relevance = new Map<number, number>();
-    const scores = input.judge !== false && workersAiSet() && head.length > 1 ? await judge(input.query, head.map(each => {
+    const judged = input.judge !== false && workersAiSet() && head.length > 1;
+    if (judged && await moreHidden()) return undefined;
+    const scores = judged ? await judge(input.query, head.map(each => {
       const row = details.get(each.id)!;
       const evidence = talk.get(row.item_id)?.map(line => `${line.who}: ${line.body}`).join("\n") ?? body.get(row.item_id) ?? row.text;
       return `${row.title} · ${row.who} · ${row.at.toISOString().slice(0, 10)}\n${row.context.slice(0, 160)}\n${quoteOf(evidence, queryTerms, 300, row.start_at)}`.slice(0, JUDGE_CHARS).toWellFormed();
@@ -648,11 +662,13 @@ export async function search(pool: Pool, input: SearchInput, now = new Date()): 
   });
   // each pass goes on to its hits as soon as its own channels are in
   const nothing: Ranking = { channels: {}, standsFor: new Map(), best: new Map(), order: [] };
-  const [{ results, channels, fused, shown }, outsideHits] = await Promise.all([
+  const [filteredPass, outsideHits] = await Promise.all([
     (nobody ? Promise.resolve(nothing) : rank(filtered, named, input.source?.length ? [] : sourceWords, !date && !input.from)).then(resultsOf),
     // the unfiltered pass has no `from`, so it ranks the fresh channels whenever the query names no date
     wide ? rank(wide, namedAll, sourceWords, !date).then(outsideOfWide) : [],
   ]);
+  if (!filteredPass) return undefined;
+  const { results, channels, fused, shown } = filteredPass;
   return {
     results, ...(!results.some(row => row.strength === "strong" || row.source === "omp") ? { nothing_strong: true as const } : {}), ...outsideField(outsideHits), ...resolved, ...(named.length ? { people: named.map(({ id, name }) => ({ id, name })) } : {}),
     ...(date ? { date: date.label } : {}), ms: Date.now() - started, channels: Object.fromEntries(Object.entries(channels).map(([name, list]) => [name, list.length])),

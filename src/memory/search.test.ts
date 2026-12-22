@@ -642,6 +642,71 @@ describe.runIf(!!process.env.TEST_DATABASE_URL)("literal search and folded histo
     }
   });
 
+  it("bug: an item marked private while a search was running came back in that search's results", async () => {
+    await pool.query(`INSERT INTO memory.items(id,source,kind,at,title,body,hash,origin) VALUES
+      ('teal:a','note','note','2026-01-07T12:00:00Z','','teal lantern spare','fixture','event'), ('teal:b','note','note','2026-01-08T12:00:00Z','','teal lantern secret','fixture','event')`);
+    await pool.query(`INSERT INTO memory.chunks(item_id,part,start_at,end_at,heading,people,context,text,embed_hash,embedding)
+      SELECT id,0,0,length(body),title,'','',body,'fixture',array_fill(0.01::real,ARRAY[1024])::halfvec FROM memory.items WHERE id LIKE 'teal:%'`);
+    try {
+      for (const exact of [false, true]) {
+        // the mark lands once the search has ranked its hits: on the first statement that reads their text
+        let marked = false;
+        const racing = { connect: () => pool.connect(), query: async (text: string, params: unknown[]) => {
+          const result = await pool.query(text, params);
+          if (!marked && result.rows.some(row => String(row.text ?? "").includes("teal lantern secret"))) {
+            marked = true;
+            await pool.query("INSERT INTO memory.private(target,by) VALUES ('teal:b','test')");
+          }
+          return result;
+        } } as unknown as pg.Pool;
+        const { results } = await search(racing, { query: "teal lantern", exact, judge: false });
+        expect(marked).toBe(true);
+        expect(results.map(hit => hit.id)).toContain("teal:a");
+        expect(results.map(hit => hit.id)).not.toContain("teal:b");
+        await pool.query("DELETE FROM memory.private WHERE target='teal:b'");
+      }
+    } finally {
+      await pool.query("DELETE FROM memory.private WHERE target='teal:b'; DELETE FROM memory.items WHERE id LIKE 'teal:%'");
+    }
+  });
+
+  it("bug: a mail thread marked private after a search began still went to the judge, before the search started over", async () => {
+    await pool.query(`INSERT INTO memory.items(id,source,kind,at,title,body,thread,hash,origin) VALUES
+      ('indigo:a','gmail','message','2026-01-07T12:00:00Z','','indigo kettle spare','open','fixture','event'), ('indigo:b','gmail','message','2026-01-08T12:00:00Z','','indigo kettle order','open-too','fixture','event'),
+      ('indigo:c','gmail','message','2026-01-09T12:00:00Z','','indigo kettle secret','sealed','fixture','event')`);
+    await pool.query(`INSERT INTO memory.chunks(item_id,part,start_at,end_at,heading,people,context,text,embed_hash,embedding)
+      SELECT id,0,0,length(body),title,'','',body,'fixture',array_fill(0.01::real,ARRAY[1024])::halfvec FROM memory.items WHERE id LIKE 'indigo:%'`);
+    const judged: string[] = [];
+    fakeModels(call => {
+      if (call.model !== "@cf/cloudflare/clef") return vectors(call);
+      judged.push(...Object.values(call.body.state!.results));
+      return clef(Object.fromEntries(Object.keys(call.body.state!.results).map(n => [`r${n}`, 0.9])));
+    });
+    try {
+      // the mark lands right after the search read what is hidden, or after it read the text it is about to send
+      for (const moment of ["AS restricted", "SELECT id, body FROM"]) {
+        let marked = false;
+        const racing = { connect: () => pool.connect(), query: async (text: string, params: unknown[]) => {
+          const result = await pool.query(text, params);
+          if (!marked && text.includes(moment)) {
+            marked = true;
+            await pool.query("INSERT INTO memory.private(target,by) VALUES ('thread:gmail:sealed','test')");
+          }
+          return result;
+        } } as unknown as pg.Pool;
+        judged.length = 0;
+        const { results } = await search(racing, { query: "indigo kettle" });
+        expect(judged.join("\n"), moment).toContain("indigo kettle spare");
+        expect(judged.join("\n"), moment).not.toContain("indigo kettle secret");
+        expect(results.map(hit => hit.id), moment).not.toContain("indigo:c");
+        await pool.query("DELETE FROM memory.private WHERE target='thread:gmail:sealed'");
+      }
+    } finally {
+      restoreFetch();
+      await pool.query("DELETE FROM memory.private WHERE target='thread:gmail:sealed'; DELETE FROM memory.items WHERE id LIKE 'indigo:%'");
+    }
+  });
+
   it("the eval's asOf keeps what came later out of results, their conversations and the outside pass", async () => {
     await pool.query(`INSERT INTO memory.items(id,source,kind,at,title,body,thread,hash,origin) VALUES
       ('slate:before','imessage','message','2026-03-01T12:00:00Z','','slate kiln early','slate','fixture','event'),
