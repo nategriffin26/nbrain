@@ -12,10 +12,11 @@
 - Never print secrets: tokens.json stores sha256 only; role passwords live in the env file or the Keychain.
 - Never kill processes by pattern: `pkill -f "tsx src/mcp/server.ts"` also matches the live server. Stop a test server
   by its PID or `lsof -tiTCP:<port> -sTCP:LISTEN`.
-- Never point tests at the owner's brain: use a throwaway `BRAIN_HOME`, and for the database tests a throwaway Postgres
-  cluster (roles are cluster-wide, and schema.sql grants and revokes them), e.g. the same image on another port with
-  `POSTGRES_DB=nbrain_t_gate`, then `TEST_DATABASE_URL=postgres://…/nbrain_t_gate`. Without it those tests skip.
-- Checks: `npx tsc --noEmit -p tsconfig.json`, `npx vitest run`.
+- Never point tests at the owner's brain. `bin/test-db.sh [test files]` runs them against a throwaway Postgres (roles are
+  cluster-wide, and schema.sql grants and revokes them) and a throwaway `BRAIN_HOME`, and removes both the container and
+  its data. Start one by hand only when a script needs it to stay, with `docker run --rm`, and remove it with
+  `docker rm -f -v`. Without `TEST_DATABASE_URL` the database tests skip.
+- Checks: `npx tsc --noEmit -p tsconfig.json`, `bin/test-db.sh`.
 - Session archives are append-only: never overwrite a version. Only a superseded version whose verified raw bytes exactly prefix the latest verified version may be pruned, and never while a backup's marker (`backup-stage/running.<pid>`) exists, since the backup's dump may name it as a head; reread and hash both immediately before removal. Preserve latest and divergent history.
 - Full-transcript recall stays local: Betterleaks v1.10.0 redacts before indexing or fetch, and the session index never feeds an embedding model or hosted judge. Existing owner-turn retrieval is separate. Run session tests with `BETTERLEAKS_BIN` pointing to that binary and the throwaway Postgres cluster.
 - Backups stage `backup-stage/postgres.sql.gz`; check with `gzip -t`, restore with `gzip -dc postgres.sql.gz | psql -U <superuser>` against the intended restore cluster. Older snapshots may hold uncompressed `postgres.sql`.

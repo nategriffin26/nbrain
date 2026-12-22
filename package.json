@@ -14,7 +14,8 @@
   "scripts": {
     "ingest": "tsx src/ingest.ts",
     "check": "tsc --noEmit -p tsconfig.json",
-    "test": "vitest run"
+    "test": "vitest run",
+    "test:db": "bin/test-db.sh"
   },
   "dependencies": {
     "@google/design.md": "0.4.0",

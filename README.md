@@ -108,7 +108,8 @@ bin/nbrain search "contextual retrieval"
 ```sh
 npm install
 npm run check   # tsc --noEmit
-npm test        # vitest run
+npm test        # vitest run, without the database tests
+npm run test:db # every test, on a throwaway Postgres
 ```
 
 Redaction tests require Betterleaks v1.10.0 on PATH, or an explicit `BETTERLEAKS_BIN`.
