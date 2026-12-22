@@ -437,6 +437,7 @@ async function evidence(pool: Pool, rows: HitRow[], also: string[], input: Searc
  *  before it sends its hits to the judge and after its last read, and starts over when anything new is: neither the judge
  *  nor the caller gets what was marked before those checks. */
 export async function search(pool: Pool, input: SearchInput, now = new Date()): Promise<SearchResult> {
+  const started = Date.now();
   for (let unseen = await unseenIds(pool, input.private); ;) {
     const known = new Set([...unseen.restricted, ...unseen.hidden]);
     const moreHidden = async () => {
@@ -444,7 +445,7 @@ export async function search(pool: Pool, input: SearchInput, now = new Date()): 
       return [...unseen.restricted, ...unseen.hidden].some(id => !known.has(id));
     };
     const result = await searchOnce(pool, input, unseen, moreHidden, now);
-    if (result && !await moreHidden()) return result;
+    if (result && !await moreHidden()) return { ...result, ms: Date.now() - started };
   }
 }
 
@@ -452,9 +453,8 @@ export async function search(pool: Pool, input: SearchInput, now = new Date()): 
  *  without them, on the same query embedding and with no judge, and reports up to OUTSIDE of that pass's first `limit`
  *  hits the filters left out as `outside_filters`. On the owner's traced searches, dropping the filters found 8 answers
  *  they had hidden and lost 8 others, so both are kept. Undefined when `moreHidden` stopped it before the judge. */
-async function searchOnce(pool: Pool, input: SearchInput, unseen: Unseen, moreHidden: () => Promise<boolean>, now: Date): Promise<SearchResult | undefined> {
-  const started = Date.now();
-  if (input.exact && !input.query.trim()) return { results: [], nothing_strong: true, ms: Date.now() - started, channels: { exact: 0 }, ...(input.trace ? { trace: { channels: {}, fused: [], shown: [] } } : {}) };
+async function searchOnce(pool: Pool, input: SearchInput, unseen: Unseen, moreHidden: () => Promise<boolean>, now: Date): Promise<Omit<SearchResult, "ms"> | undefined> {
+  if (input.exact && !input.query.trim()) return { results: [], nothing_strong: true, channels: { exact: 0 }, ...(input.trace ? { trace: { channels: {}, fused: [], shown: [] } } : {}) };
   const limit = Math.min(30, Math.max(1, Math.round(input.limit ?? 10)));
   const includeCodes = asksForCode(input.query);
   const from = input.from ? bound(input.from, false) : undefined;
@@ -470,7 +470,7 @@ async function searchOnce(pool: Pool, input: SearchInput, unseen: Unseen, moreHi
   const resolved = person ? { person: person.map(({ id, name, close }) => ({ id, name, ...(close ? { close } : {}) })) } : {};
   const outside = !!input.outside && !!(person || input.source?.length || input.from || input.to);
   const nobody = person?.length === 0;
-  if (nobody && !outside) return { results: [], nothing_strong: true, ...resolved, ms: Date.now() - started, channels: {}, ...(input.trace ? { trace: { channels: {}, fused: [], shown: [] } } : {}) };
+  if (nobody && !outside) return { results: [], nothing_strong: true, ...resolved, channels: {}, ...(input.trace ? { trace: { channels: {}, fused: [], shown: [] } } : {}) };
   const scope = (filtered: boolean): Scope => {
     const sql = new Sql();
     const clauses = [...eligibleSql("i", input, includeCodes, sql), visibleSql("i", input.private, set => sql.add(unseen[set]))];
@@ -512,7 +512,7 @@ async function searchOnce(pool: Pool, input: SearchInput, unseen: Unseen, moreHi
     const [{ entries, hits: results }, outsideHits] = await Promise.all([shown(rows, limit),
       outsideOf(pool, input, person, wideRows.slice(0, limit).map(row => row.item_id), async items => (await shown(wideRows.filter(row => items.includes(row.item_id)), OUTSIDE)).hits)]);
     const ids = rows.map(row => row.item_id);
-    return { results, ...(results.length ? {} : { nothing_strong: true }), ...outsideField(outsideHits), ...resolved, ms: Date.now() - started, channels: { exact: rows.length },
+    return { results, ...(results.length ? {} : { nothing_strong: true }), ...outsideField(outsideHits), ...resolved, channels: { exact: rows.length },
       ...(input.trace ? { trace: { channels: { exact: ids }, fused: ids, shown: shownItems(entries) } } : {}) };
   }
 
@@ -671,7 +671,7 @@ async function searchOnce(pool: Pool, input: SearchInput, unseen: Unseen, moreHi
   const { results, channels, fused, shown } = filteredPass;
   return {
     results, ...(!results.some(row => row.strength === "strong" || row.source === "omp") ? { nothing_strong: true as const } : {}), ...outsideField(outsideHits), ...resolved, ...(named.length ? { people: named.map(({ id, name }) => ({ id, name })) } : {}),
-    ...(date ? { date: date.label } : {}), ms: Date.now() - started, channels: Object.fromEntries(Object.entries(channels).map(([name, list]) => [name, list.length])),
+    ...(date ? { date: date.label } : {}), channels: Object.fromEntries(Object.entries(channels).map(([name, list]) => [name, list.length])),
     ...(input.trace ? { trace: { channels: Object.fromEntries(Object.entries(channels).map(([name, list]) => [name, [...new Set(list.map(each => each.item))]])), fused, shown } } : {}),
   };
 }
