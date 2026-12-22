@@ -88,31 +88,35 @@ export async function searchSessions(pool: Pool, input: SessionSearchInput, acce
   const to = input.to ? dateBound(input.to, true) : undefined;
   if (input.startedBefore) where.push(`r.started<${sql.add(input.startedBefore)}`);
   if (input.exclude) where.push(`r.id<>${sql.add(input.exclude.replace(/^session:/, ""))}`);
+  // `ranked` holds ids and scores only; the text joins after the cut. A row that carries text fills work_mem before the
+  // sort has the 4,000 rows it needs to start keeping only the best, so every match went to temp files: 0.9 GB for a
+  // query 627k parts match.
   let ranked: string;
   if (input.exact) {
     // A reader's row security keeps ILIKE off the trigram index; session_parts_containing matches through it, with every
     // part filter and the eligible sessions applied inside the match.
     const cut = { prompts: input.prompts_only, scope: access.life ? undefined : "work", from, to, top: 2000 };
-    ranked = `SELECT t.id,t.session_id,t.entry,t.at,t.kind,t.text,0::real AS score
-       FROM memory.session_parts_containing(${q},${sql.add(JSON.stringify(cut))},ARRAY(SELECT id FROM eligible)) p
-       JOIN memory.session_parts t ON t.id=p.id`;
+    ranked = `SELECT id,0::real AS score FROM memory.session_parts_containing(${q},${sql.add(JSON.stringify(cut))},ARRAY(SELECT id FROM eligible))`;
   } else {
-    const partWhere = [`p.text ||| ${q}::text`, visiblePart];
-    if (input.prompts_only) partWhere.push("p.id IN (SELECT id FROM memory.session_parts WHERE kind='prompt')");
+    // Hidden turns are left out inside the index, so its Top K scan reads only the best parts from the table instead of
+    // every match. const_score(0) keeps the filter out of the score: `id <> ALL(...)` would add 1 per hidden turn.
+    const partWhere = [`p.text ||| ${q}::text`, `p.id @@@ paradedb.const_score(0, paradedb.boolean(
+      must => paradedb.all(), must_not => paradedb.term_set('id', ARRAY(SELECT id FROM hidden))))`];
+    if (input.prompts_only) partWhere.push("p.kind='prompt'");
     if (!access.life) partWhere.push("p.scope='work'");
     if (from) partWhere.push(`p.at>=${sql.add(from)}`);
     if (to) partWhere.push(`p.at<${sql.add(to)}`);
-    ranked = `SELECT p.id,p.session_id,p.entry,p.at,p.kind,p.text,pdb.score(p.id) AS score FROM memory.session_parts p
+    ranked = `SELECT p.id,pdb.score(p.id) AS score FROM memory.session_parts p
        WHERE ${partWhere.join(" AND ")} AND p.session_id = ANY(ARRAY(SELECT id FROM eligible))
-       ORDER BY score DESC,p.id LIMIT 2000`;
+       ORDER BY pdb.score(p.id) DESC,p.id LIMIT 2000`;
   }
   const { rows } = await pool.query<{ root_id: string; session_id: string; entry: string; at: Date | null; kind: string; text: string; score: number; harness: string; project: string | null; title: string | null }>(
     `WITH ${hiddenTurns}, eligible AS MATERIALIZED (
        SELECT s.id,s.root_id,r.harness,r.project,r.title FROM memory.sessions s JOIN memory.sessions r ON r.id=s.root_id WHERE ${where.join(" AND ")}
      ), ranked AS MATERIALIZED (${ranked})
-     SELECT e.root_id,p.session_id,p.entry,p.at,p.kind,p.text,p.score,e.harness,e.project,e.title
-     FROM ranked p JOIN eligible e ON e.id=p.session_id
-     ORDER BY ${input.exact ? "p.at DESC NULLS LAST,p.id" : "p.score DESC,p.id"}`, sql.values);
+     SELECT e.root_id,p.session_id,p.entry,p.at,p.kind,p.text,k.score,e.harness,e.project,e.title
+     FROM ranked k JOIN memory.session_parts p ON p.id=k.id JOIN eligible e ON e.id=p.session_id
+     ORDER BY ${input.exact ? "p.at DESC NULLS LAST,p.id" : "k.score DESC,p.id"}`, sql.values);
   if (!input.exact) {
     // A project's own sessions receive a modest prior when the query names it explicitly.
     const namedProjects = new Map<string, boolean>();

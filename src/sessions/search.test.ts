@@ -336,4 +336,17 @@ describe.runIf(!!process.env.TEST_DATABASE_URL)("months-wide session windows", (
       expect(found.results.map(hit => hit.receipt)).toEqual(newest.map(receipt => `session:${receipt}`));
     } finally { await quick.end(); }
   }, 60_000);
+  // The ranking sort carried each part's text, so a query thousands of long parts match filled work_mem before the sort
+  // could keep only the best, and every match went to temp files: 0.9 GB for one search, tens of GB for a few hundred.
+  it.each([{}, { prompts_only: true }])("bug: a word search over many long parts wrote them all to temp files (%o)", async filters => {
+    await pool.query(`INSERT INTO memory.session_parts (session_id,entry,ordinal,at,role,kind,scope,text)
+      SELECT 'wide-'||(1+n%2),'long'||n,100+n,timestamptz '2026-08-02T12:00:00Z','user','prompt','work',
+        'lengthy '||(SELECT string_agg(md5(n||':'||k),' ') FROM generate_series(1,50) k)
+      FROM generate_series(1,5000) n ON CONFLICT DO NOTHING`);
+    const frugal = new pg.Pool({ connectionString: url, options: "-c temp_file_limit=0 -c role=memory_reader" });
+    try {
+      const { results } = await searchSessions(frugal, { query: "lengthy", limit: 30, ...filters }, { life: false });
+      expect(new Set(results.map(hit => hit.id))).toEqual(new Set(["session:wide-1", "session:wide-2"]));
+    } finally { await frugal.end(); }
+  }, 60_000);
 });
