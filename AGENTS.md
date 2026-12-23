@@ -16,7 +16,9 @@
   cluster-wide, and schema.sql grants and revokes them) and a throwaway `BRAIN_HOME`, and removes both the container and
   its data. Start one by hand only when a script needs it to stay, with `docker run --rm`, and remove it with
   `docker rm -f -v`. Without `TEST_DATABASE_URL` the database tests skip.
-- Checks: `npx tsc --noEmit -p tsconfig.json`, `bin/test-db.sh`.
+- Checks: `npx tsc --noEmit -p tsconfig.json`, `bin/test-db.sh`. After the tests it runs each program in
+  `$BRAIN_HOME/checks`: the owner's other projects that query this schema. Run it before a schema change goes live (ingest
+  applies schema.sql when it starts), and fix what a check finds there first.
 - Session archives are append-only: never overwrite a version. Only a superseded version whose verified raw bytes exactly prefix the latest verified version may be pruned, and never while a backup's marker (`backup-stage/running.<pid>`) exists, since the backup's dump may name it as a head; reread and hash both immediately before removal. Preserve latest and divergent history.
 - Full transcripts: Betterleaks v1.10.0 redacts before indexing or fetch, and the raw archives stay local. The watcher (`src/watch`) may send hosted models excerpts of up to 900 characters, redacted again on the way out, from models that do not train on their input and never from a session marked private or one started from it. The owner decided this; his words are in `$BRAIN_HOME/OPERATIONS.md`. Run session tests with `BETTERLEAKS_BIN` pointing to that binary and the throwaway Postgres cluster.
 - Backups stage `backup-stage/postgres.sql.gz`; check with `gzip -t`, restore with `gzip -dc postgres.sql.gz | psql -U <superuser>` against the intended restore cluster. Older snapshots may hold uncompressed `postgres.sql`.
