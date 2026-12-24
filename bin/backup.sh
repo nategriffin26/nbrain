@@ -23,19 +23,22 @@ marker="$stage/running.$$"
 trap 'rm -f "$marker"' EXIT
 # --rsyncable (GNU gzip from Homebrew, first on PATH; macOS gzip lacks it) keeps unchanged data byte-identical between
 # dumps, so restic stores only what changed.
-docker exec "$PG_CONTAINER" pg_dumpall -U "$(echo "$DATABASE_URL" | sed -E 's#^[a-z]+://([^:]+):.*#\1#')" | gzip --rsyncable >"$stage/postgres.sql.gz.tmp"
+# pg_dumpall lists the databases once, then dumps each, so a database dropped before its turn fails the backup. On a
+# cluster where tests create and drop databases, BACKUP_SKIP_DATABASES names those; every other database is dumped.
+docker exec "$PG_CONTAINER" pg_dumpall ${BACKUP_SKIP_DATABASES:+--exclude-database="$BACKUP_SKIP_DATABASES"} -U "$(echo "$DATABASE_URL" | sed -E 's#^[a-z]+://([^:]+):.*#\1#')" | gzip --rsyncable >"$stage/postgres.sql.gz.tmp"
 mv "$stage/postgres.sql.gz.tmp" "$stage/postgres.sql.gz"
 
 # Repos: everything git doesn't ignore, plus local/.
+# ${extra[@]+...}: macOS bash 3.2 calls an empty array unbound under set -u, and the EXIT trap would turn that into exit 0.
 read -r -a extra <<<"${BACKUP_PATHS:-}"
 ignored="$stage/repo-ignored"
 : >"$ignored"
-for repo in "$ROOT" "${extra[@]}"; do
+for repo in "$ROOT" ${extra[@]+"${extra[@]}"}; do
   [ -d "$repo/.git" ] || continue
   git -C "$repo" ls-files --others --ignored --exclude-standard --directory | grep -v '^local/' | sed -e "s#^#$repo/#" -e 's#/$##' >>"$ignored" || true
 done
 excludes=(--exclude "$BRAIN_HOME/postgres" --exclude node_modules --exclude-file "$ignored")
 [ -f "$BRAIN_HOME/backup-excludes" ] && excludes+=(--exclude-file "$BRAIN_HOME/backup-excludes")
 
-restic backup --host "${BACKUP_HOST:-$(hostname -s)}" --tag brain "${excludes[@]}" "$BRAIN_HOME" "$ROOT" "${extra[@]}"
+restic backup --host "${BACKUP_HOST:-$(hostname -s)}" --tag brain "${excludes[@]}" "$BRAIN_HOME" "$ROOT" ${extra[@]+"${extra[@]}"}
 date -u +%Y-%m-%dT%H:%M:%SZ >"$stage/last-ok"

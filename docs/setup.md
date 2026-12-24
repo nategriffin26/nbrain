@@ -117,6 +117,7 @@ All in `$BRAIN_HOME/env`; [`env.example`](../env.example) has each one with a co
 | `RESTIC_REPOSITORY`, `RESTIC_PASSWORD_FILE` | `$BRAIN_HOME/restic-password` | Backups |
 | `BACKUP_PATHS`, `BACKUP_HOST` | | More paths to back up; the snapshot's host name |
 | `PG_CONTAINER` | `nbrain-postgres-1` in `env.example` | The Postgres container `bin/backup.sh` dumps |
+| `BACKUP_SKIP_DATABASES` | | Databases left out of the dump, as a `pg_dumpall --exclude-database` pattern (`*_test_*`). Set it when tests create and drop databases in the same cluster: one dropped while the dump runs fails the backup |
 | `BRAIN_CONTEXT`, `BRAIN_LOGS`, `MEMORY_MCP_HOME` | `$BRAIN_HOME/context`, `/logs`, `/memory-mcp` | Move the context repo, logs or token store |
 
 `PG_PORT` goes in the shell that runs `docker compose`.
