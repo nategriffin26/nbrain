@@ -321,6 +321,30 @@ describe.runIf(!!process.env.TEST_DATABASE_URL)("months-wide session windows", (
     expect(found.sessions[0]).toMatchObject({ id: "session:wide-1", first_prompt_line: "wide 1 part 0",
       first_prompt: new Date("2026-08-01T12:20:00Z"), last_prompt: new Date("2026-08-01T12:32:00Z") });
   }, 60_000);
+  // Asking each session for a part in the window read all the parts of long sessions outside it: 12 s live over a history
+  // of 2.1M parts. 200 sessions of 400 parts end before the window, and ten of them were picked up again inside it. The
+  // test counts parts read, which a busy machine doesn't change.
+  it.each([{ to: "2026-09-29T00:00:00Z" }, {}])("bug: a window with subagents read every part of the long sessions outside it (%o)", async end => {
+    await pool.query(`INSERT INTO memory.sessions (id,root_id,harness,original_path,archive_path,source_fingerprint,source_bytes,project,started,ended,scope,prompt_count,part_count)
+      SELECT 'long-'||i,'long-'||i,'omp','/synthetic/long-'||i,'/synthetic/long-'||i||'.jsonl.zst','fixture',0,'long',
+        timestamptz '2026-06-01T00:00:00Z' + i * interval '1 minute',timestamptz '2026-06-02T00:00:00Z','work',0,400
+      FROM generate_series(1,200) i ON CONFLICT DO NOTHING`);
+    await pool.query(`INSERT INTO memory.session_parts (session_id,entry,ordinal,at,role,kind,scope,text)
+      SELECT 'long-'||i,'e'||o,o,CASE WHEN o=400 AND i<=10 THEN timestamptz '2026-09-26T00:00:00Z' ELSE timestamptz '2026-06-01T00:00:00Z' + o * interval '1 minute' END,
+        'toolResult','tool_result','work',repeat('output ',100)
+      FROM generate_series(1,200) i, generate_series(1,400) o ON CONFLICT DO NOTHING`);
+    await pool.query("ANALYZE memory.sessions; ANALYZE memory.session_parts");
+    const client = await reader.connect();
+    const partsRead = async () => (await client.query(`SELECT (seq_tup_read+idx_tup_fetch)::int AS read
+      FROM pg_stat_xact_user_tables WHERE relid='memory.session_parts'::regclass`)).rows[0].read as number;
+    try {
+      await client.query("BEGIN");
+      const before = await partsRead();
+      const found = await listSessions(client as unknown as pg.Pool, { from: "2026-09-25T00:00:00Z", ...end, project: "long", include_subagents: true }, { life: false });
+      expect(found.sessions.map(session => session.id)).toEqual(Array.from({ length: 10 }, (_, i) => `session:long-${i + 1}`));
+      expect(await partsRead() - before).toBeLessThan(200);
+    } finally { await client.query("ROLLBACK"); client.release(); }
+  }, 60_000);
   // Every part holds "part", as a common word is in ~100k live parts. The match ran over every part before the prompt and
   // window filters, and the planner, estimating one match, checked each against the eligible session list in a nested
   // loop: 15 s live for exact "limit" with prompts_only and a window. On these 65k parts that took 5 s, the fix 0.1 s,

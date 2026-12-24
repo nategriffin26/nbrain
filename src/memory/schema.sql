@@ -376,6 +376,9 @@ create index if not exists session_parts_prompts on memory.session_parts (sessio
 -- Exact session search reads a common needle's newest parts in this order and stops at its cap (session_parts_containing
 -- `top`): "the" is in 693k of 1.9M parts, and matching them all before sorting took 11-12 s.
 create index if not exists session_parts_by_at on memory.session_parts (at desc nulls last, id);
+-- A session listing asks of every session whether it has a part in the window. Found by session alone, that read all the
+-- parts outside the window too, so it cost more with each long session: 6-15 s over 9,400 sessions, 0.1 s with this.
+create index if not exists session_parts_by_session on memory.session_parts (session_id, at);
 -- Upgrade the first transcript index so filters run inside the BM25 scan.
 do $$ begin
 	if to_regclass('memory.session_parts_words') is not null
