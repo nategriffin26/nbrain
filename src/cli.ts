@@ -17,8 +17,8 @@ const COMMANDS: Record<string, Command> = {
   omp: ["read new omp sessions now", async () => (await import("./connectors/omp.js")).ompCommand],
   "repair-mail": ["read stored mail again; list (or with --apply rewrite) each text the reader now gets more from, or put a backup back  [--since <date>] [--until <date>] [--ids <file>] [--apply] | --restore <backup> [--apply]", async () => (await import("./connectors/repair-mail.js")).repairMailCommand],
   "repair-times": ["date stored bookmarks by their post and end stored all-day events after their last day, with ingest stopped  [--apply]", async () => (await import("./connectors/repair-times.js")).repairTimesCommand],
-  "session-ingest": ["archive and index new or changed harness sessions and bot threads; --rebuild also projects again the stored sessions the current parser or redactor would store otherwise  [--rebuild]", async () => (await import("./sessions/cli.js")).sessionIngestCommand],
-  eval: ["four-layer eval: where each answer is lost  [questions.json] [--no-judge]", async () => (await import("./eval/recall.js")).evalCommand],
+  "session-ingest": ["archive and index new or changed harness sessions and bot threads; --rebuild also projects again the stored sessions, and redacts again the stored turns, that the current parser or redactor would store otherwise  [--rebuild]", async () => (await import("./sessions/cli.js")).sessionIngestCommand],
+  eval: ["five-layer eval: where each answer is lost  [questions.json] [--no-judge]", async () => (await import("./eval/recall.js")).evalCommand],
 };
 
 async function searchCommand(args: string[]): Promise<void> {

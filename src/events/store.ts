@@ -1,5 +1,6 @@
 // The one writer of brain.events and brain.cursors for the connectors. An event is deduped on (source, external_id);
 // a read that sees the same source item again changes nothing unless its content changed.
+import { isDeepStrictEqual } from "node:util";
 import type { Pool, PoolClient } from "pg";
 import { redactValue } from "../sessions/redact.js";
 
@@ -59,6 +60,26 @@ export async function insertEvent(pool: Pool, event: NewEvent, onSeen: OnSeen = 
     values,
   );
   return rows.length === 0 ? "same" : rows[0]!.inserted ? "inserted" : "changed";
+}
+
+/** Redacts the stored turns again: a turn keeps what the redactor of its day left in it. The indexer then writes the
+ *  items of those that changed. Answers how many did. */
+export async function redactStoredTurns(pool: Pool): Promise<number> {
+  type Turn = Pick<NewEvent, "kind" | "source" | "external_id" | "at"> & { id: string };
+  type Words = Pick<NewEvent, "title" | "body" | "url" | "data">;
+  let changed = 0, after = "0";
+  for (;;) {
+    const { rows } = await pool.query<Turn & Words>(
+      "SELECT id, kind, source, external_id, at, title, body, url, data FROM brain.events WHERE kind IN ('work.turn', 'chat.turn') AND id > $1 ORDER BY id LIMIT 500", [after]);
+    if (rows.length === 0) return changed;
+    const words = rows.map(({ title, body, url, data }): Words => ({ title, body, url, data })), safe = await redactValue(words);
+    for (const [at, row] of rows.entries()) {
+      if (isDeepStrictEqual(words[at], safe[at])) continue;
+      await insertEvent(pool, { ...row, ...safe[at] }, "update");
+      changed++;
+    }
+    after = rows.at(-1)!.id;
+  }
 }
 
 /** Things the source no longer has: their events and the items indexed from them (an item a slow index wrote after its

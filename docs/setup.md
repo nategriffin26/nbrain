@@ -93,7 +93,7 @@ All in `$BRAIN_HOME/env`; [`env.example`](../env.example) has each one with a co
 | `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN` | | Workers AI, for the search judge |
 | `LLM_URLS` | `http://127.0.0.1:4000` | OpenAI-compatible endpoints, tried in order |
 | `LLM_API_KEY`, `LLM_API_KEY_FILE` | | The key, or a file holding it |
-| `MODEL_READING`, `MODEL_CARDS`, `MODEL_EXTRACTION`, `MODEL_SCOUT`, `MODEL_NOTES`, `MODEL_OUTCOME` | `src/models.ts` | Per-role model, `model` or `model@thinking`: reading (image descriptions), cards (library cards, enrichment), extraction (records), scout, notes and outcome (the watcher) |
+| `MODEL_READING`, `MODEL_CARDS`, `MODEL_EXTRACTION`, `MODEL_TOPICS`, `MODEL_SCOUT`, `MODEL_NOTES`, `MODEL_OUTCOME` | `src/models.ts` | Per-role model, `model` or `model@thinking`: reading (image descriptions), cards (library cards, enrichment), extraction (records), topics (bookmark topics), scout, notes and outcome (the watcher) |
 | `CONNECTORS` | none | `gmail`, `imessage`, `calendar`, `notes`, `monarch`, `x`, `omp`, `sessions` |
 | `EXECUTOR_MCP_URL` | `http://127.0.0.1:4312/mcp` | Executor's MCP server |
 | `OMP_SESSIONS` | `~/.omp/agent/sessions` | omp session files |
@@ -139,11 +139,11 @@ Put `bin/` on your `PATH` to type `nbrain`. `nbrain help` lists them:
 | `topics [add \| rename \| drop]` | Lists the topics bookmarks are filed under, or changes one |
 | `weekly [--send]` | Prints this week's Sunday message, or sends it |
 | `omp` | Reads new omp sessions now |
-| `session-ingest [--rebuild]` | Archives and indexes new or changed sessions. Run once on upgrade to correct older worker launches. The event indexer refreshes those turns without changing their dates or the archive. `--rebuild` also projects again, from their archives, the stored sessions with a work part naming Apple Notes or Monarch or text holding a bot token or a secret command flag, so they take the current scope and redaction rules; run it once on upgrade. |
+| `session-ingest [--rebuild]` | Archives and indexes new or changed sessions. Run once on upgrade to correct older worker launches. The event indexer refreshes those turns without changing their dates or the archive. `--rebuild` also projects again, from their archives, the stored sessions with a work part naming Apple Notes or Monarch or text holding a bot token or a secret command flag, so they take the current scope and redaction rules, and redacts again every stored turn (the event indexer then rewrites its item); run it once on upgrade. |
 | `repair-times [--apply]` | Dates stored X bookmarks by their post and ends stored all-day events when the day after their last starts. See Repairs. |
 | `repair-mail [--since <date>] [--until <date>] [--ids <file>] [--apply]` | Reads stored mail again by id and lists each item whose text the reader now gets more from. See Repairs. |
 | `repair-mail --restore <backup> [--apply]` | Shows what changed since a `repair-mail --apply` saved its backup, and puts the saved rows back |
-| `eval [questions.json] [--no-judge]` | The four-layer eval: where each answer is lost, from capture to the agent's use of it |
+| `eval [questions.json] [--no-judge]` | The five-layer eval: where each answer is lost, from capture to the agent's use of it |
 
 ## Repairs
 
