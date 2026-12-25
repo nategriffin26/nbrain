@@ -109,7 +109,7 @@ To regroup existing receipts and orders once after updating, run `psql "$DATABAS
 
 ## The library
 
-Every X bookmark and saved page is read once per version by the reading model, with the owner's work profile files (`basics.md`, `tastes.md`, `goals.md`, `projects.md`, `outputs.md`) from the context repo in hand, and either becomes a card or is set aside as not worth one. The owner keeps those files by hand; nothing in nbrain writes them. The model gets only the owner's own lines: a line whose comment cites an item, written by the retired curator, is left out, because nothing removes it once that item is marked private. Research notes stay record only. A card has:
+Every X bookmark and saved page is read once per version by the cards model, with the owner's work profile files (`basics.md`, `tastes.md`, `goals.md`, `projects.md`, `outputs.md`) from the context repo in hand, and either becomes a card or is set aside as not worth one. The owner keeps those files by hand; nothing in nbrain writes them. The model gets only the owner's own lines: a line whose comment cites an item, written by the retired curator, is left out, because nothing removes it once that item is marked private. Research notes stay record only. A card has:
 
 - `kind`: tool, technique, reference, idea, read or person.
 - `what` it is and `why` it fits the owner, a sentence each; they become every chunk's context line, so plain search finds the item by them.
@@ -175,7 +175,7 @@ Every caller is a token: an agent name and its scopes. A tool is offered to a to
 | Tool | Scopes |
 |---|---|
 | `search`, `sessions`, `session_search`, `changes`, `library`, `skill_get` | work, life |
-| `fetch` | work, life, archive |
+| `fetch`, `citations` | work, life, archive |
 | `person` | life |
 | `sql` | archive |
 | `save`, `private`, `skill_save` | write |

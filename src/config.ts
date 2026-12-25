@@ -86,9 +86,3 @@ export const botSkipped = (name: string | null | undefined): boolean => {
   const lower = name?.toLowerCase();
   return !!lower && SKIPPED_BOTS.some(rule => rule.endsWith("*") ? lower.startsWith(rule.slice(0, -1)) : lower === rule);
 };
-
-/** The zone's short name now ("CT", "GMT+1"), for "11:05 PM CT". */
-export const zoneLabel = (at = new Date()) => {
-  const name = new Intl.DateTimeFormat("en-US", { timeZone: ZONE, timeZoneName: "short" }).formatToParts(at).find(part => part.type === "timeZoneName")?.value ?? ZONE;
-  return /^[CEMP][SD]T$/.test(name) ? `${name[0]}T` : name;
-};

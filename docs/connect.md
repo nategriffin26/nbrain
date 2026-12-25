@@ -24,7 +24,7 @@ nbrain connect <omp|claude-code|codex|cursor|claude-desktop|json> [--agent name]
 | `--scopes` | `work,write` | What the token may read and write (see [Scopes](#scopes)) |
 | `--remote` | off | Point the client at `PUBLIC_URL` instead of loopback |
 
-Each run mints a new token for the agent; running it again for the same agent replaces the old token, which stops working. The token goes only into the client's config, never to the terminal. JSON configs are merged under `mcpServers`, the previous file is kept beside it as `<file>.bak-<timestamp>`, and the new one is written with mode 600. The server is named `nbrain` (set `BRAIN_NAME` to change it). Restart the client after connecting.
+Each run mints a new token for the agent; running it again for the same agent replaces the old token, which stops working. The token goes only into the client's config, never to the terminal (`connect json` prints it, for a client you configure by hand). JSON configs are merged under `mcpServers`, the previous file is kept beside it as `<file>.bak-<timestamp>`, and the new one is written with mode 600. The server is named `nbrain` (set `BRAIN_NAME` to change it). Restart the client after connecting.
 
 The examples below show loopback URLs; with `--remote` they carry `PUBLIC_URL` instead. `<repo>` is the absolute path of your checkout.
 
@@ -109,9 +109,9 @@ For a client on another machine, run it with `--remote` on the brain's machine a
 
 | Scope | Grants |
 |---|---|
-| `work` | `search`, `sessions`, `session_search`, `fetch`, `changes`, `library` and `skill_get`, over X bookmarks, saved pages, research notes, skills and coding sessions |
+| `work` | `search`, `sessions`, `session_search`, `fetch`, `citations`, `changes`, `library` and `skill_get`, over X bookmarks, saved pages, research notes, skills and coding sessions |
 | `life` | The same tools plus `person`, over every source, including mail, texts, calendar, records, chats and notes, and private items when asked |
-| `archive` | `sql` (read-only SQL over schema `memory`) and `fetch` of any item |
+| `archive` | `sql` (read-only SQL over schema `memory`), and `fetch` and `citations` of any item |
 | `write` | `save`, `private` and `skill_save` |
 
 Give each agent the least it needs:

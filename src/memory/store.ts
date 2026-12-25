@@ -243,18 +243,3 @@ export async function writeItems(pool: Pool, items: readonly ItemInput[]): Promi
   }
   return changed.length;
 }
-
-/** Rebuild existing items affected by text cleaning; verbatim connector events remain untouched. */
-export async function reindexText(pool: Pool): Promise<number> {
-  let after = "";
-  let written = 0;
-  for (;;) {
-    const { rows } = await pool.query<ItemInput>(
-      `SELECT i.*, coalesce((SELECT jsonb_agg(jsonb_build_object('id', p.person_id, 'role', p.role)) FROM memory.item_people p WHERE p.item_id = i.id), '[]') AS people
-       FROM memory.items i WHERE i.id > $1 AND i.source IN ('gmail', 'imessage') ORDER BY i.id LIMIT 100`, [after]);
-    if (!rows.length) return written;
-    after = rows.at(-1)!.id;
-    const changed = rows.filter(row => cleanText(row.body) !== row.body || cleanText(row.title) !== row.title);
-    if (changed.length) written += await writeItems(pool, changed.map(row => ({ ...row, at: new Date(row.at) })));
-  }
-}

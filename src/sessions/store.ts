@@ -99,12 +99,6 @@ async function retainLiveRuns(pool: Pool): Promise<void> {
     FROM updates u WHERE s.id=u.id AND NOT s.chat_runs @> u.runs`);
 }
 
-/** Rebuild links without rewriting immutable archives, redacted parts or their clocks. */
-export async function backfillChatRuns(pool: Pool): Promise<void> {
-  await recoverArchivedRuns(pool);
-  await retainLiveRuns(pool);
-}
-
 /** Project again, from their immutable archives, the sessions with a work part naming Apple Notes or Monarch (apps whose
  *  replies are the owner's life) or with text holding a bot token or a secret passed as a command flag. Ingest skips a
  *  session whose source is unchanged, so a stored session keeps what the parser and redactor of its day stored until
