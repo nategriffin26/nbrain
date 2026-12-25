@@ -179,3 +179,13 @@ it("redacts credentials after serialized whitespace without masking ordinary lon
   const ordinary = `task-${"ordinary-description-".repeat(3)}`;
   expect(await redactTexts([ordinary])).toEqual([ordinary]);
 });
+
+it("bug: text redacted again, as a stored turn is when it is indexed, gained a marker each time where a key had been assigned or sent as a header", async () => {
+  const once = await redactTexts([
+    `api_key=sk-proj-${"Ab3dE9fGh2".repeat(5)}`, `Authorization: Bearer sk-ant-api03-${"Qz7".repeat(14)}`, `tool --token ghp_${"a1B2c3D4e5".repeat(4)}`]);
+  expect(once.every(text => text.includes("[REDACTED:"))).toBe(true);
+  expect(await redactTexts(once)).toEqual(once);
+  // what follows a marker is still a secret of its own
+  const [more] = await redactTexts([`${once[2]} --secret ${"m9N8b7V6c5".repeat(3)}`]);
+  expect(more).not.toContain("m9N8b7V6c5");
+});

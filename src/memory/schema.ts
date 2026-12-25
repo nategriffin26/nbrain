@@ -12,7 +12,7 @@ export async function applySchema(pool: Pool): Promise<void> {
   const schema = await readFile(new URL("./schema.sql", import.meta.url), "utf8");
   const client = await pool.connect();
   try {
-    for (;;) {
+    for (let waited = false; ; waited = true) {
       try {
         await client.query("BEGIN");
         await client.query("SET LOCAL lock_timeout = '500ms'");
@@ -22,6 +22,7 @@ export async function applySchema(pool: Pool): Promise<void> {
       } catch (error) {
         await client.query("ROLLBACK");
         if ((error as { code?: string }).code !== LOCK_NOT_AVAILABLE) throw error;
+        if (!waited) console.info("schema: waiting for a query that holds one of its tables");
         await setTimeout(250);
       }
     }

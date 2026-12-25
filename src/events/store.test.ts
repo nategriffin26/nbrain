@@ -12,7 +12,7 @@ it.skipIf(!process.env.TEST_DATABASE_URL || !process.env.BETTERLEAKS_BIN)("bug: 
     await pool.query(
       `INSERT INTO brain.events (kind, source, external_id, at, title, body, data)
        VALUES ('work.turn', 'omp', 'old', now(), 'Session', $1, '{"session": "s"}'), ('work.turn', 'omp', 'clean', now(), 'Session', 'Nothing secret here', '{"session": "s"}')`,
-      [`Use ${key} for this`]);
+      [`Use api_key=${key} for this`]);
     expect(await redactStoredTurns(pool)).toBe(1);
     expect(await redactStoredTurns(pool)).toBe(0);
     await indexEvents(pool);

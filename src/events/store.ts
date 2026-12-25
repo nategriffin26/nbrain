@@ -63,20 +63,21 @@ export async function insertEvent(pool: Pool, event: NewEvent, onSeen: OnSeen = 
 }
 
 /** Redacts the stored turns again: a turn keeps what the redactor of its day left in it. The indexer then writes the
- *  items of those that changed. Answers how many did. */
+ *  items of those that changed. Answers how many did. A turn that a connector rewrote meanwhile is left alone: that
+ *  write redacted it. */
 export async function redactStoredTurns(pool: Pool): Promise<number> {
-  type Turn = Pick<NewEvent, "kind" | "source" | "external_id" | "at"> & { id: string };
   type Words = Pick<NewEvent, "title" | "body" | "url" | "data">;
   let changed = 0, after = "0";
   for (;;) {
-    const { rows } = await pool.query<Turn & Words>(
-      "SELECT id, kind, source, external_id, at, title, body, url, data FROM brain.events WHERE kind IN ('work.turn', 'chat.turn') AND id > $1 ORDER BY id LIMIT 500", [after]);
+    const { rows } = await pool.query<Words & { id: string; rev: string }>(
+      "SELECT id, rev, title, body, url, data FROM brain.events WHERE kind IN ('work.turn', 'chat.turn') AND id > $1 ORDER BY id LIMIT 500", [after]);
     if (rows.length === 0) return changed;
     const words = rows.map(({ title, body, url, data }): Words => ({ title, body, url, data })), safe = await redactValue(words);
-    for (const [at, row] of rows.entries()) {
+    for (const [at, { id, rev }] of rows.entries()) {
       if (isDeepStrictEqual(words[at], safe[at])) continue;
-      await insertEvent(pool, { ...row, ...safe[at] }, "update");
-      changed++;
+      const { title, body, url, data } = safe[at]!;
+      const { rowCount } = await pool.query("UPDATE brain.events SET title = $3, body = $4, url = $5, data = $6::jsonb WHERE id = $1 AND rev = $2", [id, rev, title, body, url, JSON.stringify(data)]);
+      changed += rowCount ?? 0;
     }
     after = rows.at(-1)!.id;
   }

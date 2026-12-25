@@ -9,6 +9,9 @@ const BATCH_PARTS = 2048;
 const REPORT_BYTES = 128 * 1024 * 1024;
 const MARKER = /\[REDACTED:[a-zA-Z0-9_.-]+:[a-f0-9]{8}\]/g;
 const PREFIX = /^(?:sk-ant-(?:api\d+-)?|sk-or-v1-|sk-proj-|sk-svcacct-|sk-|gh[pousr]_|github_pat_|xox[baprs]-|AIza|tskey-(?:auth-|api-)?)/;
+/** A marker with the prefix it kept. That prefix reads as a value of its own (`api_key=sk-proj-`), so without it text redacted
+ *  twice gained a marker each time. */
+const MARKED = new RegExp(`(?:${PREFIX.source.slice(1)})?${MARKER.source}`, "g");
 
 /** Serialized tool arguments retain JSON whitespace escapes before otherwise bare credentials. */
 function credentialPattern(pattern: RegExp): RegExp {
@@ -136,7 +139,7 @@ function fixedSpans(text: string, depth = 0): Span[] {
 }
 
 function apply(text: string, spans: Span[]): string {
-  const protectedSpans = [...text.matchAll(MARKER)].map(match => ({ start: match.index, end: match.index + match[0].length }));
+  const protectedSpans = [...text.matchAll(MARKED)].map(match => ({ start: match.index, end: match.index + match[0].length }));
   const sorted = spans.filter(span => !protectedSpans.some(marker => span.start >= marker.start && span.end <= marker.end))
     .sort((a, b) => a.start - b.start || b.end - a.end);
   const merged: Span[] = [];
