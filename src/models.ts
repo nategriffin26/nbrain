@@ -102,9 +102,12 @@ export async function complete(input: { role: Role; messages: ChatMessage[]; ses
       const Failure = /"message":\s*"Refusal\b/.test(reply) ? RefusalError : Error;
       throw new Failure(`model endpoint ${gateway}: ${response.status} ${reply}`);
     }
-    const json = (await response.json()) as { choices: { message: { content: string } }[]; usage?: { prompt_tokens?: number; completion_tokens?: number; prompt_tokens_details?: { cached_tokens?: number } } };
+    const json = (await response.json()) as { choices?: { message: { content: string | null }; finish_reason?: string }[]; usage?: { prompt_tokens?: number; completion_tokens?: number; prompt_tokens_details?: { cached_tokens?: number } } };
     input.used?.({ model, input: json.usage?.prompt_tokens ?? 0, cached: json.usage?.prompt_tokens_details?.cached_tokens ?? 0, output: json.usage?.completion_tokens ?? 0 });
-    return json.choices[0]?.message.content ?? "";
+    const answer = json.choices?.[0];
+    if (!answer) throw new Error(`model endpoint ${gateway}: no answer in ${JSON.stringify(json).slice(0, 300)}`);
+    if (!answer.message.content && answer.finish_reason === "length") throw new Error(`${model} used all its tokens before it answered`);
+    return answer.message.content ?? "";
   }
   throw lastError;
 }

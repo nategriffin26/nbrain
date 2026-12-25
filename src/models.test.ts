@@ -18,6 +18,19 @@ it("no call goes to a model on the list of those that train on their input, what
   expect(fetched).not.toHaveBeenCalled();
 });
 
+it("bug: a reply that spent every token reasoning, or carried no answer at all, surfaced as missing JSON or an undefined read; it says which", async () => {
+  vi.stubEnv("DATABASE_URL", undefined);
+  vi.stubEnv("TRAINS_ON_INPUTS", undefined);
+  vi.stubEnv("MODEL_SCOUT", "maker/reasoner");
+  const answers = (body: unknown) => vi.stubGlobal("fetch", async () => Response.json(body));
+  answers({ choices: [{ message: { content: null }, finish_reason: "length" }] });
+  await expect(complete({ role: "scout", messages: [] })).rejects.toThrow("maker/reasoner used all its tokens before it answered");
+  answers({ error: { message: "upstream went away" } });
+  await expect(complete({ role: "scout", messages: [] })).rejects.toThrow("upstream went away");
+  answers({ choices: [{ message: { content: "yes" }, finish_reason: "stop" }] });
+  await expect(complete({ role: "scout", messages: [] })).resolves.toBe("yes");
+});
+
 describe("roleChoice", () => {
   afterEach(() => vi.unstubAllEnvs());
 

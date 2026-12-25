@@ -66,11 +66,14 @@ export type Decision = { ended: string; looked: string[]; note?: Note };
  *  `open` keeps the items no private mark covers now. */
 export interface Terms { signal: AbortSignal; used(usage: Usage): void; allowed(): Promise<void>; open(items: readonly Item[]): Promise<Item[]> }
 
+/** A scout reasons before it answers: 6 of 91 replayed looks spent more than 6,000 tokens on it, 2 more than 20,000. */
+const MOST_TOKENS = 16_000;
+
 async function ask<T>(role: Role, system: string, user: string, shape: z.ZodType<T>, terms: Terms): Promise<T> {
   const [content] = await redactTexts([user]);
   await terms.allowed();
   return shape.parse(replyJson(await complete({
-    role, used: usage => terms.used(usage), maxTokens: 6000, signal: AbortSignal.any([terms.signal, AbortSignal.timeout(90_000)]),
+    role, used: usage => terms.used(usage), maxTokens: MOST_TOKENS, signal: AbortSignal.any([terms.signal, AbortSignal.timeout(90_000)]),
     messages: [{ role: "system", content: system }, { role: "user", content: content! }],
   })));
 }
