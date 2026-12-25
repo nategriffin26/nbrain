@@ -3,7 +3,6 @@
 // indexes events into memory.items/chunks; records, library cards and the Sunday message follow. Each loop runs on its own
 // schedule and never overlaps itself; a failed run is logged and tried again at the next tick (connectors also record the
 // failure on their brain.cursors row).
-import { readFile } from "node:fs/promises";
 import pg from "pg";
 import { pollCalendar } from "./connectors/calendar.js";
 import { pollGmail } from "./connectors/gmail.js";
@@ -20,6 +19,7 @@ import { fileBookmarks } from "./library/topics.js";
 import { indexEvents } from "./memory/events.js";
 import { indexPages } from "./memory/pages.js";
 import { extractRecords, prepareReader } from "./memory/records.js";
+import { applySchema } from "./memory/schema.js";
 import { indexSkills } from "./skills/indexer.js";
 import { slots } from "./time.js";
 import { weeklyTick } from "./weekly.js";
@@ -33,7 +33,7 @@ pool.on("error", error => console.error("pool:", error.message));
 // queue behind a repair's writes); a lost connection lets go, so stop then
 const lock = (await ingestLock(pool, true))!;
 lock.on("error", error => { console.error("ingest lock:", error.message); process.exit(1); });
-await pool.query(await readFile(new URL("./memory/schema.sql", import.meta.url), "utf8"));
+await applySchema(pool);
 await prepareReader(pool);
 
 interface Loop { name: string; every: number; run: () => Promise<unknown> }

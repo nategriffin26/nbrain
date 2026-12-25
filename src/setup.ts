@@ -9,6 +9,7 @@ import pg from "pg";
 import { BRAIN_HOME, CONTEXT, LOGS, OWNER, MEMORY_POOL, connectionLimit } from "./config.js";
 import { ensureRepo, commit } from "./context/git.js";
 import { prepareReader } from "./memory/records.js";
+import { applySchema } from "./memory/schema.js";
 import { EMBEDDER, EMBED_MODEL } from "./memory/store.js";
 import { modelsCheck } from "./weekly.js";
 
@@ -67,11 +68,11 @@ export async function initCommand(args: string[]): Promise<void> {
   if (await seedContext()) console.log(`context repo started at ${CONTEXT}`);
   const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL, max: 1 });
   try {
-    await pool.query(await readFile(new URL("./memory/schema.sql", import.meta.url), "utf8"));
+    await applySchema(pool);
     await prepareReader(pool);
     const made = await roles(pool);
     // schema.sql grants memory_writer its inserts only once the role exists
-    if (made.includes("memory_writer")) await pool.query(await readFile(new URL("./memory/schema.sql", import.meta.url), "utf8"));
+    if (made.includes("memory_writer")) await applySchema(pool);
     console.log(`database ready${made.length ? `; created ${made.join(", ")} (passwords in ${process.env.KEYCHAIN_PREFIX ? "the login Keychain" : ENV_FILE})` : ""}`);
   } finally {
     await pool.end();
