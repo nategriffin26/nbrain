@@ -193,6 +193,8 @@ export class Watcher {
   private terms(post: Post, signal: AbortSignal, used: (usage: Usage) => void): Terms {
     return {
       signal, used,
+      job_id: post.root || post.run,
+      origin: post.session.startsWith("dr:") ? "dross" : "worker",
       open: items => visible(this.pool, items),
       allowed: async () => {
         signal.throwIfAborted();

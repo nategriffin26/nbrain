@@ -64,7 +64,11 @@ export interface Note { text: string; quote: string; speaker?: string; different
 export type Decision = { ended: string; looked: string[]; note?: Note };
 /** What a model call is made under. `allowed` throws once the watcher is off, the run is over or the work is marked private;
  *  `open` keeps the items no private mark covers now. */
-export interface Terms { signal: AbortSignal; used(usage: Usage): void; allowed(): Promise<void>; open(items: readonly Item[]): Promise<Item[]> }
+export interface Terms {
+  origin?: "worker" | "dross" | "test" | "replay";
+  job_id?: string;
+  signal: AbortSignal; used(usage: Usage): void; allowed(): Promise<void>; open(items: readonly Item[]): Promise<Item[]>;
+}
 
 /** A scout reasons before it answers: 6 of 91 replayed looks spent more than 6,000 tokens on it, 2 more than 20,000. */
 const MOST_TOKENS = 16_000;
@@ -73,7 +77,7 @@ async function ask<T>(role: Role, system: string, user: string, shape: z.ZodType
   const [content] = await redactTexts([user]);
   await terms.allowed();
   return shape.parse(replyJson(await complete({
-    role, used: usage => terms.used(usage), maxTokens: MOST_TOKENS, signal: AbortSignal.any([terms.signal, AbortSignal.timeout(90_000)]),
+    role, origin: terms.origin, job_id: terms.job_id, used: usage => terms.used(usage), maxTokens: MOST_TOKENS, signal: AbortSignal.any([terms.signal, AbortSignal.timeout(90_000)]),
     messages: [{ role: "system", content: system }, { role: "user", content: content! }],
   })));
 }

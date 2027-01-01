@@ -31,6 +31,20 @@ it("bug: a reply that spent every token reasoning, or carried no answer at all, 
   await expect(complete({ role: "scout", messages: [] })).resolves.toBe("yes");
 });
 
+it("charges a replay to its job, not the production role or an upstream cache key", async () => {
+  vi.stubEnv("DATABASE_URL", undefined);
+  vi.stubEnv("TRAINS_ON_INPUTS", undefined);
+  vi.stubEnv("BRAIN_USAGE_ORIGIN", "replay");
+  const send = vi.fn(async (_url: string, _init: RequestInit) => Response.json({ choices: [{ message: { content: "ok" } }] }));
+  vi.stubGlobal("fetch", send);
+  try {
+    await complete({ role: "notes", origin: "worker", job_id: "fixture", messages: [] });
+    const request = send.mock.calls[0]![1];
+    expect(new Headers(request.headers).get("x-omp-app")).toMatch(/\.replay\.notes\.fixture$/);
+    expect(request.body).not.toContain("fixture");
+  } finally { vi.unstubAllGlobals(); vi.unstubAllEnvs(); }
+});
+
 describe("roleChoice", () => {
   afterEach(() => vi.unstubAllEnvs());
 

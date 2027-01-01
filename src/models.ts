@@ -4,6 +4,7 @@
 // brain.model_roles when a row exists, else MODEL_<ROLE> ("model" or "model@thinking"), else the seed. memory-mcp never
 // holds DATABASE_URL (bin/run-memory-mcp.sh), so a role it calls (reading, when save hydrates an X post) comes from
 // MODEL_<ROLE> or the seed.
+import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import pg from "pg";
 import { BRAND } from "./config.js";
@@ -75,9 +76,12 @@ function refuseTraining(model: string): void {
 
 /** One completion on a role's current model; returns the assistant text. `session` keeps one conversation's cache warm on
  *  one account; `signal` ends a call its caller stopped waiting for; `used` hears what the call spent. */
-export async function complete(input: { role: Role; messages: ChatMessage[]; session?: string; maxTokens?: number; signal?: AbortSignal; used?: (usage: Usage) => void }): Promise<string> {
+export async function complete(input: { role: Role; origin?: "nate" | "dross" | "routine" | "worker" | "test" | "replay"; job_id?: string; messages: ChatMessage[]; session?: string; maxTokens?: number; signal?: AbortSignal; used?: (usage: Usage) => void }): Promise<string> {
   const { model, thinking } = await roleChoice(input.role);
   refuseTraining(model);
+  const sandbox = process.env.BRAIN_USAGE_ORIGIN;
+  const origin = sandbox === "test" || sandbox === "replay" ? sandbox : input.origin ?? "routine";
+  const app = `${BRAND}.${origin}.${input.role}.${(input.job_id || randomUUID()).replace(/[^\w:+-]/g, "_")}`;
   const body = JSON.stringify({
     model,
     messages: input.messages,
@@ -94,7 +98,7 @@ export async function complete(input: { role: Role; messages: ChatMessage[]; ses
         headers: {
           "content-type": "application/json",
           authorization: `Bearer ${apiKey()}`,
-          "x-omp-app": BRAND,
+          "x-omp-app": app,
           ...(input.session ? { "x-session-id": input.session } : {}),
         },
         body,
