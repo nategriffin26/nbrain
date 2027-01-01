@@ -32,7 +32,8 @@ import { ingestSessions } from "./sessions/store.js";
 process.on("exit", () => process.kill(process.pid, "SIGKILL"));
 
 const MINUTE = 60_000;
-const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL, max: 8 });
+// Named with the pid, so whoever finds the lock held can tell which process holds it.
+const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL, max: 8, application_name: `nbrain ingest ${process.pid}` });
 pool.on("error", error => console.error("pool:", error.message));
 // one ingest at a time, and none while a repair rewrites what its loops read (taken before the schema's DDL, which would
 // queue behind a repair's writes); a lost connection lets go, so stop then
