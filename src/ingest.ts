@@ -30,6 +30,8 @@ import { ingestSessions } from "./sessions/store.js";
 // process that has run for days (libuv#5280): on Dec 31 2026 an ingest hung there and read nothing for 35 minutes.
 // launchd's SIGKILL goes to the tsx above it, so a hung one also keeps the lock its successor waits for.
 process.on("exit", () => process.kill(process.pid, "SIGKILL"));
+// Node prints an uncaught error only after "exit", so say here why it died.
+process.on("uncaughtExceptionMonitor", error => console.error(`${new Date().toISOString()} ingest died:`, error));
 
 const MINUTE = 60_000;
 // Named with the pid, so whoever finds the lock held can tell which process holds it.

@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -30,6 +30,17 @@ database.each(["a lost lock", "SIGTERM"])("bug: ingest hung in Node's exit after
     await pool.end();
     rmSync(home, { recursive: true, force: true });
   }
+}, 30_000);
+
+it("bug: ending ingest before Node printed its uncaught error left no reason in the log", () => {
+  const home = mkdtempSync(join(tmpdir(), "ingest-crash-"));
+  const { signal, stderr } = spawnSync(process.execPath, ["--import", "tsx", join(import.meta.dirname, "ingest.ts")], {
+    env: { PATH: process.env.PATH, HOME: home, BRAIN_HOME: home, DATABASE_URL: "postgres://nobody@127.0.0.1:1/none", CONNECTORS: "", LLM_URLS: "http://127.0.0.1:1" }, encoding: "utf8", timeout: 20_000,
+  });
+  rmSync(home, { recursive: true, force: true });
+  expect(signal).toBe("SIGKILL");
+  expect(stderr).toContain("ingest died: ");
+  expect(stderr).toContain("ECONNREFUSED 127.0.0.1:1");
 }, 30_000);
 
 database("bug: a lost database ended the watcher, through the pool that reads model roles", async () => {
