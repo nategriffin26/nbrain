@@ -1,4 +1,4 @@
-import { mkdtemp } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type pg from "pg";
@@ -10,7 +10,8 @@ import { decide, handed, passage, type Note, type Terms } from "./decide.js";
 import { news, onFile, standing, type Item } from "./find.js";
 import { app, notes } from "./server.js";
 import { isPrivate, Post, Watcher } from "./watch.js";
-import { Work, type Step } from "./work.js";
+import { BoundaryTrial } from "./trial.js";
+import { situation, stepLine, Work, type Step } from "./work.js";
 
 const answers = vi.hoisted(() => ({ scout: "", notes: "", outcome: "" }) as Record<string, string>);
 vi.mock("../models.js", async original => ({ ...(await original<typeof import("../models.js")>()), complete: async ({ role }: { role: string }) => answers[role] }));
@@ -33,6 +34,89 @@ describe("a moment worth a look", () => {
     expect(work.take(step("say", "ok"))).toBeUndefined();
     expect(work.take(step("result", "no such file", { error: true }))?.text).toContain("no such file");
   });
+});
+
+it("undo needs independent failures, ignores a stale activation and resets on a clean check", async () => {
+  const trial = new BoundaryTrial(await mkdtemp(join(tmpdir(), "boundaries-")));
+  expect(trial.current()).toBe("");
+  trial.set(true);
+  const first = trial.current();
+  trial.observe(first, "a", true);
+  trial.observe(first, "a", true);
+  expect(trial.current()).toBe(first);
+  trial.observe(first, "b", false);
+  trial.observe(first, "c", true);
+  expect(trial.current()).toBe(first);
+  trial.set(true);
+  trial.observe(first, "d", true);
+  const second = trial.current();
+  expect(second).toBeTruthy();
+  trial.observe(second, "a", true);
+  trial.observe(second, "b", true);
+  expect(trial.current()).toBe("");
+});
+
+it("keeps the first miss across restarts and moves one private-data-free receipt to the configured outbox", async () => {
+  const home = await mkdtemp(join(tmpdir(), "boundaries-")), outbox = join(home, "test-inbox");
+  try {
+    await mkdir(outbox);
+    await symlink(outbox, join(home, "watch-outbox"));
+    const trial = new BoundaryTrial(home);
+    trial.set(true);
+    const id = trial.current();
+    trial.observe(id, "private-run-1", true, "start");
+    new BoundaryTrial(home).observe(id, "private-run-1", true, "start");
+    expect(await readdir(outbox)).toEqual([]);
+    new BoundaryTrial(home).observe(id, "private-run-2", true, "start");
+    expect(new BoundaryTrial(home).current()).toBe("");
+    trial.observe(id, "private-run-3", true, "start");
+    const files = await readdir(outbox);
+    expect(files).toEqual([expect.stringMatching(/\.pending$/)]);
+    const raw = await readFile(join(outbox, files[0]!), "utf8");
+    expect(raw).not.toContain("private-run");
+    const { undo } = JSON.parse(raw);
+    expect(undo).toMatchObject({ name: "watch", reason: expect.stringContaining("start"), effect: expect.stringContaining("restored") });
+    expect(new Date(undo.at).toISOString()).toBe(undo.at);
+  } finally { await rm(home, { recursive: true }); }
+});
+
+it("never calls an assignment the owner's request in scout or outcome context", () => {
+  const work = new Work(), brief = step("ask", "Review this", { by: "agent", speaker: "dross" });
+  const context = situation(work, work.take(brief)!);
+  expect(context).toContain("Dross");
+  expect(context).not.toContain("(by the owner)");
+  expect(stepLine(brief)).not.toContain("the user asked");
+  const owner = work.take(step("ask", "Use a blue pen", { by: "owner" }))!;
+  expect(situation(work, owner)).toContain("(by the owner)");
+  expect(situation(work, owner)).toContain("Dross");
+});
+
+it("looks only at first crossings, repeated failures and actions that could finish or change the system", () => {
+  const work = new Work();
+  work.project = "harbor";
+  work.take(step("ask", "Check the boarding pass"), true);
+  const call = (tool: string, args: unknown) => work.take(step("call", `${tool} ${JSON.stringify(args)}`, { tool }), true)?.boundary;
+  for (const value of [null, true, 0, [], {}, "unknown", "constructor", "__proto__", "toString", "deploy", "restart", "git push"]) {
+    expect(call("grep", { pattern: value, command: value })).toBeUndefined();
+    expect(call("bash", { command: `echo ${JSON.stringify(value)}` })).toBeUndefined();
+  }
+  expect(call("shell", { command: "rg deploy package.json" })).toBeUndefined();
+  expect(call("shell", { command: "echo git push" })).toBeUndefined();
+  for (let n = 0; n < 10; n++) expect(call("read", { path: "/work/harbor/index.ts", i: "deploy restart" })).toBeUndefined();
+  expect(work.take(step("say", "deploy ".repeat(20)), true)).toBeUndefined();
+  expect(call("read", { path: "/work/jetty/index.ts" })).toBe("repository");
+  expect(call("read", { path: "/work/jetty/other.ts" })).toBeUndefined();
+  expect(call("mcp__charts__list", {})).toBe("service");
+  expect(call("mcp__charts__fetch", {})).toBeUndefined();
+  expect(call("shell", { command: "launchctl kickstart -k gui/501/ferry" })).toBe("deploy");
+  expect(call("bash", { command: "cd /work/harbor && ./deploy.sh" })).toBe("deploy");
+  const fail = (text: string) => work.take(step("result", text, { error: true, tool: "shell" }), true)?.boundary;
+  expect(fail("connection refused")).toBeUndefined();
+  expect(fail("access denied")).toBeUndefined();
+  expect(fail("connection refused")).toBe("repeated error");
+  expect(fail("connection refused")).toBeUndefined();
+  expect(call("write", { path: "DONE.txt" })).toBe("pre-finish");
+  expect(call("job_finish", {})).toBe("pre-finish");
 });
 
 describe("a note", () => {
@@ -107,7 +191,7 @@ describe.runIf(!!process.env.TEST_DATABASE_URL)("on a database", () => {
   });
 
   it("a session marked private, and one started from it, is never looked at", async () => {
-    expect(await isPrivate(pool, { session: "open" })).toBe(false);
+    expect(await isPrivate(pool, { session: "open", run: "run-1" })).toBe(false);
     const find = vi.fn(async () => [item("chat:1", fact)]), ruling = vi.fn(async () => ({ ended: "note", looked: ["chat:1"], note: written }));
     const watcher = new Watcher(pool, () => true, { find, decide: ruling });
     await watcher.take(post("marked", [step("ask", "Make the orb bigger")]));
@@ -125,6 +209,85 @@ describe.runIf(!!process.env.TEST_DATABASE_URL)("on a database", () => {
 
   const speaking = (extra = {}) => ({ find: async () => [item("chat:1", fact)], decide: async () => ({ ended: "note", looked: ["chat:1"], note: written }), ...extra });
   const ready = (watcher: Watcher, session: string, run = "run-1") => vi.waitFor(async () => { const got = await watcher.take(post(session, [], { run })); expect(got).toHaveLength(1); return got[0]!; });
+
+  it("does not turn a brief footer, transport envelope or incidental notebook mention into startup advice", async () => {
+    const trial = new BoundaryTrial(await mkdtemp(join(tmpdir(), "boundaries-")));
+    trial.set(true);
+    const watcher = new Watcher(pool, () => true, { trial });
+    await pool.query(`INSERT INTO memory.items(id,source,kind,title,at,body,hash,origin,meta) VALUES
+      ('pages-aide:pages/projects/harbor.md','pages-aide','page','pages/projects/harbor',now()-interval '2 hours',
+       'Unrelated lead paragraph about charts.\nUse pier_route for alternate docks. [source:research:charts]\nChange worker.ts and checks.ts for alternate docks. [source:research:charts]','fixture','page','{"citations":[]}'),
+      ('pages-aide:pages/projects/budget.md','pages-aide','page','pages/projects/budget',now()-interval '1 hour',
+       'Use pier_route to pay the Harbor fee.','fixture','page','{\"citations\":[]}'),
+      ('research:handbook','research','message','Handbook',now()-interval '1 hour','Rules for assistants.','fixture','event','{}')`);
+    const ask = async (session: string, text: string) => (await watcher.take(post(session, [step("ask", text, { by: "agent", speaker: "dross" })], { project: "harbor" }))).map(note => note.text).join("");
+    expect(await ask("incidental", "Review Harbor")).toBe("");
+    expect(await ask("transport", "[agent-bridge] From agent Handbook: read pier_route")).toBe("");
+    expect(await ask("footer", "Review scheduling\n\n## Decisions and notes that apply to this work\nRead Handbook and pier_route.")).toBe("");
+    expect(await ask("generic", "Adjust the quoted `Handbook` label.")).toBe("");
+    const outside = async (text: string) => (await watcher.take(post(text.slice(0, 10), [step("ask", text)], { project: "audit" }))).map(note => note.text).join("");
+    expect(await outside("Read /work/harbor and check pier_route.")).toBe("");
+    expect(await outside("Review /work/harbor and change pier_route for alternate docks.")).toContain("Use pier_route for alternate docks.");
+    expect(await outside("Inspect /work/harbor: worker.ts and checks.ts for alternate docks.")).toBe("");
+    const project = await ask("project", "Fix the pier_route error.");
+    expect(project).toContain("Use pier_route for alternate docks.");
+    expect(project).not.toMatch(/Unrelated|Harbor fee/);
+  });
+
+  it("finds a name after an opening verb or an acronym without matching a longer name", async () => {
+    const trial = new BoundaryTrial(await mkdtemp(join(tmpdir(), "boundaries-")));
+    trial.set(true);
+    const watcher = new Watcher(pool, () => true, { trial });
+    await pool.query(`INSERT INTO memory.items (id,source,kind,title,at,body,hash,origin) VALUES
+      ('research:haven','research','message','Haven',now()-interval '2 hours','Haven moved to berth one.','fixture','event'),
+      ('research:havenly','research','message','Havenly',now()-interval '1 hour','Havenly is a different ship.','fixture','event'),
+      ('research:berth','research','message','BHNT',now()-interval '1 hour','BHNT is the north terminal.','fixture','event')`);
+    const ask = async (text: string) => (await watcher.take(post(text, [step("ask", text)], { project: "" }))).map(n => n.text).join("");
+    expect(await ask("Check Haven")).toContain("Haven moved to berth one");
+    expect(await ask("What is BHNT?")).toContain("BHNT is the north terminal");
+  });
+
+  it("returns exact evidence and a sibling edit on the first reply, without calling the scout or exposing hidden sources", async () => {
+    const trial = new BoundaryTrial(await mkdtemp(join(tmpdir(), "boundaries-")));
+    trial.set(true);
+    const find = vi.fn(async () => []), watcher = new Watcher(pool, () => true, { find, trial });
+    await pool.query(`INSERT INTO memory.items (id,source,kind,title,at,body,hash,origin) VALUES
+      ('research:jetty','research','message','JettyMap',now()-interval '1 hour','JettyMap moved to berth four.','fixture','event'),
+      ('research:other','research','message','JettyMaps',now()-interval '30 minutes','JettyMaps is unrelated.','fixture','event'),
+      ('research:hidden','research','message','JettyMap',now()-interval '20 minutes','JettyMap hidden.','fixture','event')`);
+    await pool.query("INSERT INTO memory.private(target, by) VALUES ('research:hidden', 'test')");
+    for (const id of ["open", "child", "fork"]) {
+      await pool.query(`INSERT INTO memory.session_parts(session_id,entry,ordinal,at,role,kind,tool,scope,text)
+        VALUES ($1,'patch',1,now()-interval '5 minutes','assistant','tool_call','edit','work',$2)`,
+      [id, `edit ${JSON.stringify({ path: "pier.ts", old_string: "old", new_string: `change by ${id}` })}`]);
+    }
+    const got = await watcher.take(post("start", [step("ask", "Check JettyMap", { by: "agent", speaker: "dross" })]));
+    const shown = got.map(one => one.text).join("\n");
+    expect(shown).toContain("JettyMap moved to berth four.");
+    expect(shown).toContain("change by open");
+    expect(shown).not.toMatch(/hidden|unrelated|change by (?:fork|child)/);
+    expect(find).not.toHaveBeenCalled();
+    await pool.query("INSERT INTO memory.private(target, by) VALUES ('research:jetty', 'test')");
+    expect(await watcher.take(post("start", []))).toHaveLength(1);
+    expect((await watcher.take(post("start", [], { handed: got.map(n => n.id) })))).toEqual([]);
+  });
+
+  it("restores the old request check when boundary checks fail in consecutive independent runs", async () => {
+    const trial = new BoundaryTrial(await mkdtemp(join(tmpdir(), "boundaries-")));
+    trial.set(true);
+    const find = vi.fn(async () => { throw new Error("scout unavailable"); });
+    const watcher = new Watcher(pool, () => true, { find, trial });
+    for (const run of ["one", "two"]) {
+      const session = `revert-${run}`;
+      await watcher.take(post(session, [step("ask", "check this")], { run, project: "" }));
+      expect(trial.current()).toBeTruthy();
+      await watcher.take(post(session, [step("call", "job_finish {}", { tool: "job_finish" })], { run, project: "" }));
+      await vi.waitFor(async () => expect(await rows(session)).toMatchObject([{ ended: "no exact match or sibling change" }, { ended: "failed: scout unavailable" }]));
+    }
+    expect(trial.current()).toBe("");
+    await watcher.take(post("restored", [step("ask", "check this")]));
+    await vi.waitFor(async () => expect(await rows("restored")).toMatchObject([{ ended: "failed: scout unavailable" }]));
+  });
 
   it("a note is handed over once, and the agent's next steps say what became of it", async () => {
     const outcomeOf = vi.fn(async () => ({ outcome: "used" as const, did: "Kept the size." }));

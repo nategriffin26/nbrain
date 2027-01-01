@@ -7,7 +7,9 @@ import type { Usage } from "../models.js";
 import { redactTexts } from "../sessions/redact.js";
 import { decide, handed, outcomeOf, searchesFor, type Note, type Terms } from "./decide.js";
 import { nearest, news, onFile, ownWords, standing, visible, type Item } from "./find.js";
-import { clip, join, overlap, situation, stepLine, Work, type Moment, type Step } from "./work.js";
+import { startNotes } from "./start.js";
+import type { BoundaryTrial } from "./trial.js";
+import { clip, join, overlap, situation, stepLine, Work, type Moment } from "./work.js";
 
 export const Post = z.object({
   session: z.string().min(1).max(200),
@@ -21,6 +23,7 @@ export const Post = z.object({
   cwd: z.string().max(1000).optional(),
   steps: z.array(z.object({
     at: z.iso.datetime({ offset: true }), kind: z.enum(["ask", "say", "call", "result"]), by: z.enum(["owner", "agent"]).optional(),
+    speaker: z.literal("dross").optional(),
     tool: z.string().max(200).optional(), text: z.string(), error: z.boolean().optional(),
   })).default([]),
   handed: z.array(z.number().int()).default([]),
@@ -45,14 +48,14 @@ const FORGET_MS = 12 * 3600_000;
 interface Sent { id: number; run: string; at: number; note: Note; state: "ready" | "handed" | "judged"; before: string; after: string[] }
 interface Agent {
   post: Post; work: Work; seen: number; checking: boolean;
-  next?: { moment: Moment; run: string };
+  next?: { moment: Moment; run: string; activation: string };
   /** Ends the looks of the current run. */
   stop: AbortController;
   sent: Sent[];
   turned: Map<string, number>;
 }
 
-export interface Parts { find: typeof candidates; decide: typeof decide; outcomeOf: typeof outcomeOf }
+export interface Parts { find: typeof candidates; decide: typeof decide; outcomeOf: typeof outcomeOf; trial?: BoundaryTrial }
 /** Why a look ended without a decision, when nothing went wrong. */
 class Stopped extends Error {}
 
@@ -130,6 +133,7 @@ export class Watcher {
     if (await isPrivate(this.pool, post)) { this.forget(key); return []; }
     if (!this.isOn()) return [];
     const now = Date.now();
+    const activation = this.parts.trial?.current() ?? "";
     let agent = this.agents.get(key);
     if (!agent) this.agents.set(key, agent = { post, work: new Work(), seen: now, checking: false, stop: new AbortController(), sent: [], turned: new Map() });
     if (agent.post.run !== post.run) this.over(agent);
@@ -143,8 +147,12 @@ export class Watcher {
     }
     for (const step of post.steps) {
       if (step.kind !== "result" || step.error) for (const sent of agent.sent) if (sent.state === "handed") sent.after.push(stepLine(step));
-      const moment = agent.work.take(step as Step);
-      if (moment) agent.next = { moment: agent.next ? join(agent.next.moment, moment) : moment, run: post.run };
+      const moment = agent.work.take(step, !!activation);
+      if (!moment || post.ended) continue;
+      if (activation && moment.trigger === "request") {
+        // Both clients post without blocking the agent. Return the startup evidence on this reply, not a later poll.
+        await this.look(agent, moment, post.run, AbortSignal.any([agent.stop.signal, this.off.signal]), activation);
+      } else agent.next = { moment: agent.next ? join(agent.next.moment, moment) : moment, run: post.run, activation };
     }
     this.judge(agent, STEPS_TO_JUDGE);
     if (post.ended) {
@@ -155,6 +163,7 @@ export class Watcher {
     if (agent.next && !agent.checking) void this.check(agent);
     const ready = agent.sent.filter(sent => sent.state === "ready" && sent.run === post.run && now - sent.at < NOTE_WAITS_MS);
     const open = new Set((await visible(this.pool, ready.map(sent => sent.note.item))).map(item => item.id));
+    if (ready.length && (!this.isOn() || await isPrivate(this.pool, post))) return [];
     return ready.filter(sent => open.has(sent.note.item.id) && !post.handed.includes(sent.id)).map(sent => ({ id: sent.id, text: handed(sent.note) }));
   }
 
@@ -173,9 +182,9 @@ export class Watcher {
     agent.checking = true;
     try {
       while (agent.next) {
-        const { moment, run } = agent.next, { signal } = agent.stop;
+        const { moment, run, activation } = agent.next, { signal } = agent.stop;
         agent.next = undefined;
-        await this.turn(() => this.look(agent, moment, run, AbortSignal.any([signal, this.off.signal])));
+        await this.turn(() => this.look(agent, moment, run, AbortSignal.any([signal, this.off.signal]), activation));
       }
     } catch (error) {
       console.error(`${new Date().toISOString()} watch:`, (error as Error).message);
@@ -205,41 +214,61 @@ export class Watcher {
     };
   }
 
-  private async look(agent: Agent, moment: Moment, run: string, signal: AbortSignal): Promise<void> {
+  private async look(agent: Agent, moment: Moment, run: string, signal: AbortSignal, activation: string): Promise<void> {
+    let failed: boolean | undefined = true;
+    try {
+      failed = await this.checkMoment(agent, moment, run, signal, activation);
+    } finally {
+      if (!signal.aborted && failed !== undefined) this.parts.trial?.observe(activation, run, failed, moment.trigger === "request" ? "start" : "boundary");
+    }
+  }
+
+  private async checkMoment(agent: Agent, moment: Moment, run: string, signal: AbortSignal, activation: string): Promise<boolean | undefined> {
     const started = performance.now(), { post } = agent, spent: Record<string, [number, number, number]> = {};
     const terms = this.terms(post, signal, ({ model, input, cached, output }) => { const sum = spent[model] ??= [0, 0, 0]; sum[0] += input; sum[1] += cached; sum[2] += output; });
     const before = situation(agent.work, moment);
-    let ended: string, note: Note | undefined;
+    let ended: string, note: Note | undefined, startup: Note[] = [];
     try {
       signal.throwIfAborted();
       const had = agent.sent.filter(sent => sent.state !== "ready" || sent.run === run).map(sent => sent.note);
-      const read = agent.work.read.map(text => text.toLowerCase());
-      const found = await this.parts.find(this.pool, agent, moment, terms);
-      const near = (await nearest(agent.work, moment, found, NEAREST + 12)).filter(item => !had.some(one => one.item.id === item.id)
-        && (agent.turned.get(item.id) ?? 0) < TURNED_DOWN && !read.some(text => text.includes(item.quote.slice(0, 160).toLowerCase()))).slice(0, NEAREST);
-      const items = await terms.open(near), told = (await terms.open(had.map(one => one.item))).map(item => had.find(one => one.item.id === item.id)!.text);
-      if (items.length) {
-        const decision = await this.parts.decide(agent.work, moment, items, told, terms);
-        ({ ended, note } = decision);
-        if (note && had.some(one => overlap(note!.text, one.text) >= SAME_NOTE)) { note = undefined; ended = "said before"; }
-        if (!note) for (const id of decision.looked) agent.turned.set(id, (agent.turned.get(id) ?? 0) + 1);
-      } else ended = "nothing new on file";
+      if (activation && moment.trigger === "request") {
+        const found = await startNotes(this.pool, { session: post.session, root: post.root, work: agent.work }, moment);
+        startup = found.filter(one => !had.some(other => one.item.id === other.item.id || overlap(one.quote, other.quote) >= SAME_NOTE));
+        ended = startup.length ? "note" : "no exact match or sibling change";
+      } else {
+        const read = agent.work.read.map(text => text.toLowerCase());
+        const found = await this.parts.find(this.pool, agent, moment, terms);
+        const near = (await nearest(agent.work, moment, found, NEAREST + 12)).filter(item => !had.some(one => one.item.id === item.id)
+          && (agent.turned.get(item.id) ?? 0) < TURNED_DOWN && !read.some(text => text.includes(item.quote.slice(0, 160).toLowerCase()))).slice(0, NEAREST);
+        const items = await terms.open(near), told = (await terms.open(had.map(one => one.item))).map(item => had.find(one => one.item.id === item.id)!.text);
+        if (items.length) {
+          const decision = await this.parts.decide(agent.work, moment, items, told, terms);
+          ({ ended, note } = decision);
+          if (note && had.some(one => overlap(note!.text, one.text) >= SAME_NOTE)) { note = undefined; ended = "said before"; }
+          if (!note) for (const id of decision.looked) agent.turned.set(id, (agent.turned.get(id) ?? 0) + 1);
+        } else ended = "nothing new on file";
+      }
       await terms.allowed();
     } catch (error) {
       note = undefined;
+      startup = [];
       const why = error instanceof Stopped ? error : signal.reason instanceof Stopped ? signal.reason : undefined;
       // Work marked private meanwhile leaves no row either.
       if (why?.message === "marked private") return;
       ended = why ? why.message : `failed: ${(error as Error).message.slice(0, 200)}`;
       if (!why) console.error(`${new Date().toISOString()} watch: look failed for ${post.session}:`, (error as Error).message);
     }
-    const [doing] = note ? await redactTexts([clip(moment.trigger === "request" ? moment.text : moment.actions.map(stepLine).slice(-3).join("\n"), 600)]) : [""];
-    const { rows: [row] } = await this.pool.query<{ id: string }>(`INSERT INTO brain.watch
-      (session, harness, project, title, at, trigger, ended, ms, spent, doing, note, quote, different, source_id, source, source_at, source_who, source_title)
-      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18) RETURNING id`,
-      [post.session, post.harness, post.project, clip(post.title ?? "", 200), moment.at, moment.trigger, ended, Math.round(performance.now() - started), spent,
-        doing, note?.text, note?.quote, note?.different, note?.item.id, note?.item.source, note?.item.date, note && (note.speaker ?? note.item.who), note && clip(note.item.title, 200)]);
-    if (note && !signal.aborted) agent.sent.push({ id: Number(row!.id), run, at: Date.now(), note, state: "ready", before, after: [] });
+    const [doing] = note || startup.length ? await redactTexts([clip(moment.trigger === "request" ? moment.text : moment.actions.map(stepLine).slice(-3).join("\n"), 600)]) : [""];
+    const trigger = moment.boundary ?? (activation ? "start" : moment.trigger);
+    for (const sent of startup.length ? startup : [note]) {
+      const { rows: [row] } = await this.pool.query<{ id: string }>(`INSERT INTO brain.watch
+        (session, harness, project, title, at, trigger, ended, ms, spent, doing, note, quote, different, source_id, source, source_at, source_who, source_title)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18) RETURNING id`,
+        [post.session, post.harness, post.project, clip(post.title ?? "", 200), moment.at, trigger, ended, Math.round(performance.now() - started), spent,
+          doing, sent?.text, sent?.quote, sent?.different, sent?.item.id, sent?.item.source, sent?.item.date, sent && (sent.speaker ?? sent.item.who), sent && clip(sent.item.title, 200)]);
+      if (sent && !signal.aborted) agent.sent.push({ id: Number(row!.id), run, at: Date.now(), note: sent, state: "ready", before, after: [] });
+    }
+    return ended.startsWith("failed:");
   }
 
   /** Asks what became of each handed note that `steps` have followed. */

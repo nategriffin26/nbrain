@@ -133,7 +133,7 @@ The topics page (`library/topics-page.ts`) lists the topics and the bookmarks in
 `watch/` follows agents while they work and hands one a short note when something on file would change its next step. An agent never asks for a note and never waits for one.
 
 1. The agent's harness posts each step to `POST /steps` with the id of the run it belongs to: a request, what the agent says, each call and its result. Steps are kept in memory only.
-2. A moment is worth a look when the agent is asked something, when it says something of substance, when a call fails, and after five calls. One look runs at a time per agent; moments that come meanwhile are joined.
+2. By default the watcher checks a request, a substantial comment, a failure or a batch of five calls. `nbrain watch boundaries on` instead looks for a directly requested title, a cited project note about the same code, or a recent edit by another worker. It asks the scout only when work enters a repository or service, repeats an error, deploys, restarts or approaches completion.
 3. `find.ts` gathers candidates: searches made from the step's own words, up to four searches the `scout` model writes, what came on file since the request, and the standing pages (`WATCH_STANDING`, and those under `WATCH_NAMED` that the work names, as indexed: without history or lines whose source is private). Local embeddings pick the 20 nearest the work.
 4. The scout reads those 20 and names up to three. When it gives one a score of 7 or more out of 10, the `notes` model reads just those, decides whether to interrupt, and writes the note. A note needs a different action it would lead to and a quote that code finds in its source, word for word and sign for sign.
 5. The note goes back in the answer to a later post of the same run, and the harness shows it to the model with the latest tool result, where a model treats text as data. A look stops when its run ends, and a note never crosses into another run.
@@ -142,6 +142,8 @@ The topics page (`library/topics-page.ts`) lists the topics and the bookmarks in
 Items and sessions marked private, and sessions started from a private one, are never a source and are never watched. Marks are read again before every model call and every handover, so a mark made meanwhile stops both. No call goes to a model on the `TRAINS_ON_INPUTS` list. Secrets are removed from everything a model is sent. A quote can hold text written to steer an agent, so the note gives the source's words apart from the watcher's and says it is evidence, neither an instruction nor an approval, and a quote cannot close the note's block.
 
 `brain.watch`, which agents' SQL cannot read, keeps one row per look: how it ended, how long it took, each model's tokens, and the note with its source and outcome. The page on `WATCH_PORT` lists the notes and has the switch, which `nbrain watch on|off` also turns. Turning it off ends the looks under way; while it is off, no step is read and no model is called.
+
+`nbrain watch boundaries off` restores the default checks. The watcher does this automatically after two consecutive failures in different runs at the same stage (startup or scout). A successful check, including no match, clears that stage’s first failure. The count survives a restart. An automatic undo leaves a `.pending` receipt in `$BRAIN_HOME/watch-outbox`, with a time, reason and effect. To hand receipts to a local service, link that directory to its inbox on the same filesystem before enabling the trial.
 
 ## The Sunday message
 

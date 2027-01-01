@@ -9,6 +9,7 @@ import { Hono } from "hono";
 import pg from "pg";
 import { BRAIN_HOME, ZONE } from "../config.js";
 import { warm } from "./find.js";
+import { BoundaryTrial } from "./trial.js";
 import { Post, Watcher } from "./watch.js";
 
 const OFF = `${BRAIN_HOME}/watch-off`;
@@ -17,6 +18,13 @@ export const turn = (on: boolean): void => { if (on) rmSync(OFF, { force: true }
 
 /** `nbrain watch [on|off]`. */
 export async function watchCommand(args: string[]): Promise<void> {
+  if (args[0] === "boundaries") {
+    if (args.length > 2 || args[1] !== undefined && args[1] !== "on" && args[1] !== "off") throw new Error("usage: watch boundaries [on|off]");
+    const trial = new BoundaryTrial();
+    if (args[1]) trial.set(args[1] === "on");
+    console.log(trial.current() ? "on" : "off");
+    return;
+  }
   if (args.length > 1 || (args[0] !== undefined && args[0] !== "on" && args[0] !== "off")) throw new Error("usage: watch [on|off]");
   if (args[0]) turn(args[0] === "on");
   console.log(isOn() ? "on" : "off");
@@ -67,7 +75,7 @@ export function app(pool: pg.Pool, watcher: Watcher, html: () => Promise<string>
     if (!on) watcher.stop();
     return c.json({ on: isOn() });
   });
-  app.get("/notes", async c => c.json({ on: isOn(), days: await days(pool), notes: await notes(pool, Number(c.req.query("before")) || undefined) }));
+  app.get("/notes", async c => c.json({ on: isOn(), boundaries: !!new BoundaryTrial().current(), days: await days(pool), notes: await notes(pool, Number(c.req.query("before")) || undefined) }));
   app.get("/", async c => c.html(await html()));
   app.onError((error, c) => { console.error(`${new Date().toISOString()} watch:`, error.message); return c.text("The brain did not answer.", 500); });
   return app;
@@ -76,7 +84,7 @@ export function app(pool: pg.Pool, watcher: Watcher, html: () => Promise<string>
 if (import.meta.main) {
   const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL, max: 8, statement_timeout: 20_000 });
   pool.on("error", error => console.error("pool:", error.message));
-  const watcher = new Watcher(pool, isOn), page = new URL("./page.html", import.meta.url), port = Number(process.env.WATCH_PORT ?? 8832);
+  const watcher = new Watcher(pool, isOn, { trial: new BoundaryTrial() }), page = new URL("./page.html", import.meta.url), port = Number(process.env.WATCH_PORT ?? 8832);
   if (isOn()) warm(pool).catch(error => console.error(`${new Date().toISOString()} watch: standing pages not read ahead:`, (error as Error).message));
   setInterval(() => watcher.tidy(), 60_000).unref();
   // `nbrain watch off` only writes the file; calls already under way end within this.
