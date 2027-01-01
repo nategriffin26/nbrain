@@ -26,6 +26,11 @@ import { weeklyTick } from "./weekly.js";
 import { SESSION_ARCHIVE } from "./config.js";
 import { ingestSessions } from "./sessions/store.js";
 
+// Every way out ends here. Node's own exit waits for libuv's pool threads, and macOS can lose the wakeup of one in a
+// process that has run for days (libuv#5280): on Dec 31 2026 an ingest hung there and read nothing for 35 minutes.
+// launchd's SIGKILL goes to the tsx above it, so a hung one also keeps the lock its successor waits for.
+process.on("exit", () => process.kill(process.pid, "SIGKILL"));
+
 const MINUTE = 60_000;
 const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL, max: 8 });
 pool.on("error", error => console.error("pool:", error.message));

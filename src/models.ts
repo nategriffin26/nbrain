@@ -28,10 +28,17 @@ type Choice = { model: string; thinking: Thinking };
 
 let pool: pg.Pool | undefined;
 
+function rolePool(): pg.Pool {
+  const made = new pg.Pool({ connectionString: process.env.DATABASE_URL, max: 2 });
+  // unheard, a lost connection is an uncaught error, which ends the process that asked
+  made.on("error", error => console.error("model roles:", error.message));
+  return made;
+}
+
 /** A role's current model and thinking. */
 export async function roleChoice(role: Role): Promise<Choice> {
   if (process.env.DATABASE_URL) {
-    pool ??= new pg.Pool({ connectionString: process.env.DATABASE_URL, max: 2 });
+    pool ??= rolePool();
     const row = (await pool.query<Choice>("SELECT model, thinking FROM brain.model_roles WHERE role=$1", [role])).rows[0];
     if (row) return row;
   }
